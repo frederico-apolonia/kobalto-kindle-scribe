@@ -2,7 +2,7 @@
 
 An unofficial standalone port of the Kobalt reader to a jailbroken Kindle Scribe. It was built and verified on a Scribe (2022, Bellatrix3 / MediaTek, ARMv7 hard-float, glibc 2.35) running firmware 5.18.6. Other Kindles are untested. Kobalt installs beside KOReader, never replaces or patches it, and does not depend on it.
 
-The port is its own platform under `platforms/kindle/`. It reuses the shared reader, library and interface code and adds the pieces a Kindle needs: a display and input plugin, a launcher that takes the screen from the Amazon UI and always gives it back, a front-light and battery adapter, an on-screen keyboard and a sleep screen.
+The port is its own platform under `platforms/kindle/`. It reuses the shared reader, library and interface code and adds the pieces a Kindle needs: a display and input plugin, a launcher that takes the screen from the Amazon UI and always gives it back, a front-light and battery adapter and a sleep screen. The reader, library, keyboard and build rules are upstream's: this host sits on `src/hosts/shared` and `cmake/reader_device.cmake`, as the other hosts do.
 
 ## What works
 
@@ -12,9 +12,9 @@ The port is its own platform under `platforms/kindle/`. It reuses the shared rea
 - Front light brightness and warmth, in the reader and on the library's Settings page.
 - Battery percentage and charging state, in the reader's menu, in the header and footer fields and in the library's header, next to the clock.
 - A Settings page in the library (More > Settings) with the front light, dark mode and the sleep screen choices, so none of them needs a book to be open.
-- An on-screen keyboard for the library search and the in-book search, with letters, symbols and accented letters.
+- An on-screen keyboard for the library search and the in-book search: upstream's widget keyboard (`ui::makeWidgetKeyboard`), with letters, symbols and accented letters.
 - A sleep screen (book cover, or the dimmed page, with progress and battery) that stays on the panel while the device sleeps. Plugging the charger in or out while it sleeps redraws its status tile (Charging, the level, or Charged).
-- Images keep their proportions and are sized like KOReader's: CSS lengths use 160 ppi (`KOBALT_KINDLE_CSS_DPI`).
+- Images are sized like KOReader's: CSS lengths use 160 ppi (`KOBALT_KINDLE_CSS_DPI`).
 - HTTPS. Qt links OpenSSL 3.5 and trusts the Kindle's own CA bundle (`/etc/ssl/certs/ca-certificates.crt`). A fetch of `github.com`, `example.com` and `letsencrypt.org` succeeds. The KOReader sync client builds with TLS; it has not been tried against a sync server.
 - Starting from the Library (a script entry with a cover), and exiting back to the Amazon UI.
 
@@ -30,9 +30,17 @@ Not available yet, or not supported: dictionary downloads (the shared download m
 | `kobalt.sh` | `platforms/kindle/package/` | The launcher. See [Takeover and recovery](#takeover-and-recovery). |
 | `library-entry.sh` | `platforms/kindle/package/` | The Library script entry, installed as `Kobalt.sh`. |
 
-Host services (`services.cpp`) supply the clock, battery, light, keyboard, presentation and sleep screen that the shared reader asks of its host. `keyboard.cpp` is the on-screen keyboard, drawn by Kobalt in window pixels above the library or reader. `lifecycle.cpp` listens to powerd (`lipc-wait-event`) for sleep and wake. `light_device.cpp` drives the front light through powerd.
+Host services (`services.cpp`) supply the clock, battery, light, dictionaries, presentation and sleep screen that the shared reader asks of its host. `sleep_screen.cpp` holds the picture the panel keeps while the device sleeps; for the library it is built by upstream's `shell::librarySleepFrame` (the last opened book, in the chosen design). `display.cpp` answers the shared refresh requests (a clean redraw marks the window for the plugin). `lifecycle.cpp` listens to powerd (`lipc-wait-event`) for sleep and wake. `light_device.cpp` drives the front light through powerd.
 
-Platform differences from the other targets are kept to hooks the shared code already offers, plus a few optional fields on `ReaderHostServices` (`exitLabel`, `stockSleepLabel`, `stockSleepDescription`, `maxSleepPixels`), an optional Exit row in the library's More menu, an optional clock and battery in the library's header and an optional Settings page for the front light and host options (`LibraryView::setStatus`, `LibraryView::setHostSettings`), an aspect-preserving `img[height]` rule, and a separate density for CSS lengths (`cssPpi` in `reading/reading_density.h`).
+Platform differences from the other targets are kept to hooks the shared code already offers, plus these edits to upstream-owned files (keep them small, so the next reorganisation stays cheap):
+
+- `LibraryView::setStatus` (clock and battery in the header) and `LibraryView::setHostSettings` (a Settings page for the front light and host options, opened from the More menu), reached through `StartScreen::setLibraryHook`, which runs on every library view that is built.
+- A separate density for CSS lengths: `cssPpi` and `renderPpi()` in `support/reading_density.h`, used by the Blaze adapter (`engine_document.cpp`).
+- `sleep::maxSleepPixels` in `render/sleep_paint.h`: the largest screen the sleep screens handle. The default is 4 MiB of pixels; this host raises it to 6 MiB for the Scribe's 4.6 million.
+
+Upstream's own Exit row (`LibraryView::exitApp`) and fixed book folder (a Rescan row instead of the folder pickers) replace what this port once added.
+
+This host is built by `platforms/kindle/CMakeLists.txt`, a small project of its own that includes `cmake/reader_device.cmake`. It builds with the fork's Qt (below), not upstream's pinned kobuild SDK, and does not use upstream's Kindle host in `src/hosts/kindle/`, which targets other models and finger touch only.
 
 ## Building
 
@@ -80,7 +88,7 @@ Inputs (paths are yours to choose):
    ```
 
    FBInk is GPLv3. It is linked into `libqkindlefb.so` and `fbguard` only, and is not vendored in this repository. A binary distribution of those two files is therefore subject to the GPL.
-6. Add zlib and libpng to a copy of the sysroot. The Kindle toolchain ships neither (Qt keeps its own copies private), while the Kobo SDK ships both, and the shared dependency build expects to find them with `find_package(PNG)` and `-lz`. The versions are the ones `dependencies/manifest.json` pins (zlib 1.3.1, libpng 1.6.59). The toolchain's own sysroot stays untouched:
+6. Add zlib and libpng to a copy of the sysroot. The Kindle toolchain ships neither (Qt keeps its own copies private), while the Kobo SDK ships both, and the shared dependency build expects to find them with `find_package(PNG)` and `-lz`. The versions are the ones `dependencies/manifest.json` pins (zlib 1.3.1, libpng 1.6.59); Blaze and the other libraries use the zlib of this sysroot and the libpng bundled in the fork's Qt. The toolchain's own sysroot stays untouched:
 
    ```sh
    KINDLE_SYSROOT=... KINDLE_SYSROOT_LIBS=... KINDLE_ZLIB_SRC=.../zlib-1.3.1 KINDLE_PNG_SRC=.../libpng-1.6.59 \
@@ -92,7 +100,7 @@ Inputs (paths are yours to choose):
    KINDLE_SYSROOT=$KINDLE_SYSROOT_LIBS KINDLE_QT=... KINDLE_QTSENSORS=... KINDLE_FBINK=... platforms/kindle/sdk/build.sh
    ```
 
-   The shared dependency set (CREngine, FreeType and the rest) is built once into `build/dependency-cache/`, keyed by the compiler and SDK, so later builds reuse it; the first run downloads and verifies the sources listed in `dependencies/manifest.json`. The result is `build/kindle/package/`: `kobalt`, `assets/`, `plugins/platforms/libqkindlefb.so`, `fbguard`, `kobalt.sh` and `library-entry.sh`.
+   The container has no Git, so `sdk/build.sh` passes the commit, the build number and the version (`v<target>-nightly.<first-parent count>`) in, and sets `KOBALT_CONTAINER_BUILD_ORIGIN=other` so the build needs no `.env` file. The shared dependency set (Blaze, FreeType and the rest) is built once into `build/dependency-cache/`, keyed by the compiler and SDK, so later builds reuse it; the first run downloads and verifies the sources listed in `dependencies/manifest.json`. The result is `build/kindle/package/`: `kobalt`, `assets/`, `plugins/platforms/libqkindlefb.so`, `fbguard`, `kobalt.sh` and `library-entry.sh`.
 
    On Docker Desktop for Mac, a long build that writes its build tree and the dependency cache to host folders has stalled in the file-sharing layer (the container blocks in the kernel and cannot even be killed until Docker is restarted). Keeping `/out` and `/dependency-cache` on Docker volumes, and copying only `package/` to the host afterwards, avoided it.
 
