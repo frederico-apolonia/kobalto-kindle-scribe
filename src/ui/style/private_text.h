@@ -30,19 +30,29 @@ bool initializePrivateInterfaceText(const AssetBundle &assets, bool opening = fa
 inline constexpr qint64 privateInterfaceFontBudget = 100LL * 1024 * 1024;
 // Count retained font buffers once, including collections with several faces.
 qint64 privateInterfaceFontBytes();
+// Warm the regular faces drawn on a new reader's page and controls. They
+// remain eligible for eviction under the normal private font budget.
+void prepareReaderText();
 // Shapes `text` once with a throwaway face on the calling thread. HarfBuzz
 // sets up its shared tables on first use, so the first interface text drawn
 // afterwards does not pay for it. Safe on any thread.
 void warmTextShaping(const QByteArray &font, const QString &text);
 // Registers metadata only. Each style's bytes load when first rendered and
 // may be evicted between layouts. Qt's font loader never sees them.
-// Returns whether the file could be registered.
+// Remember unreadable files until the next book or a refresh of their folder.
 bool registerPrivateInterfaceFont(const QString &path, const QString &expectedFamily);
+bool privateInterfaceFontRegistered(const QString &family);
+// Loads the registered faces of each family now and keeps them, with the
+// bundled interface faces, out of eviction. Families kept by an earlier call
+// can be evicted again. False if a face could not be loaded.
+bool keepPrivateInterfaceFamilies(const QStringList &families);
+// A new reader may have a new font catalog, including files replaced over USB.
+void retryFailedPrivateInterfaceFonts();
 // GUI-thread only, between readers. Forget a replaced host folder and text derived from its faces.
 void forgetPrivateInterfaceFonts(const QString &directory);
 // A native editor needs a Qt face. Only single-face TrueType files are safe
 // to pass to Qt's font loader; private previews keep their existing renderer.
-QByteArray nativeEditorFontData(const QFont &font);
+QByteArray nativeEditorFontData(const QFont &font, const QString &word = {});
 // Bundled interface and fallback font files by name, for font previews.
 QMap<QString, QString> privateInterfaceFontFiles();
 
@@ -71,6 +81,7 @@ struct PrivateText
     QPoint origin;
 };
 enum class PrivateTextEmphasis { Synthetic, FontFace };
+enum class TextDigits { Default, Tabular };
 
 struct PrivateTextStyle
 {
@@ -85,12 +96,20 @@ struct PrivateTextStyle
 // All application text uses private painting once font sources are initialized.
 bool needsPrivateText(const QString &text, const QFont &font);
 bool privateFontFixedPitch(const QFont &font);
+// Everything besides the text and its ranges that decides how private text in
+// this font lays out when no weight is named: the font, the interface weight
+// and the faces registered so far. Layouts kept outside this file include it
+// in their key. Empty while a font preview renders, which keeps none.
+QString privateLayoutKey(const QFont &font);
 PrivateText renderPrivateText(const QString &text, const QFont &font, int weight = -1,
                               const QVector<QPair<int, int>> &boldRanges = {},
                               const QVector<QPair<int, int>> &underlineRanges = {},
                               PrivateTextEmphasis emphasis = PrivateTextEmphasis::Synthetic,
                               Qt::LayoutDirection direction = Qt::LayoutDirectionAuto,
                               const QVector<PrivateTextStyle> &styles = {});
+// Paints the source coverage with this ink and shares the result across repaints.
+// When requested, inkBounds encloses its nontransparent pixels in image coordinates.
+QImage tintedPrivateText(const QImage &image, const QColor &color, QRect *inkBounds = nullptr);
 int measurePrivateText(const QString &text, const QFont &font,
                        const QVector<QPair<int, int>> &boldRanges = {},
                        PrivateTextEmphasis emphasis = PrivateTextEmphasis::Synthetic,
@@ -100,6 +119,12 @@ PrivateText measurePrivateTextLayout(const QString &text, const QFont &font,
                                      PrivateTextEmphasis emphasis = PrivateTextEmphasis::Synthetic,
                                      Qt::LayoutDirection direction = Qt::LayoutDirectionAuto,
                                      const QVector<PrivateTextStyle> &styles = {});
+// Returns the UTF-16 offset of the shaped cluster at x, or -1 outside text.
+int privateTextOffsetAt(const QString &text, const QFont &font, qreal x,
+                        Qt::LayoutDirection direction, const QVector<PrivateTextStyle> &styles);
+QRectF privateTextRangeBounds(const QString &text, const QFont &font, int start, int end,
+                              Qt::LayoutDirection direction,
+                              const QVector<PrivateTextStyle> &styles);
 QSize measurePrivateTextSize(const QString &text, const QFont &font);
 // Returns the furthest grapheme end after start and at or before limit whose
 // text fits width, or start when none fits. ends lists every grapheme end in
@@ -110,55 +135,27 @@ QSize measurePrivateTextSize(const QString &text, const QFont &font);
 int fittingTextEnd(const QVector<int> &ends, int start, int limit, int width,
                    const std::function<int(int end)> &measure, qreal &unitAdvance);
 QString elidePrivateText(const QString &text, const QFont &font, int width,
-                         const QVector<QPair<int, int>> &boldRanges = {});
-int interfaceTextWidth(const QString &text, const QFont &font);
+                         const QVector<QPair<int, int>> &boldRanges = {},
+                         TextDigits digits = TextDigits::Default);
+int interfaceTextWidth(const QString &text, const QFont &font,
+                       TextDigits digits = TextDigits::Default);
 int interfaceLineHeight(const QFont &font);
 int interfaceLineAscent(const QFont &font);
 QRect interfaceInkBounds(const QString &text, const QFont &font);
-QString elideInterfaceText(const QString &text, const QFont &font, int width);
+QString elideInterfaceText(const QString &text, const QFont &font, int width,
+                           TextDigits digits = TextDigits::Default);
 void drawInterfaceText(QPainter &painter, const QRect &area, const QString &text,
                        Qt::Alignment alignment = Qt::AlignLeft | Qt::AlignVCenter, int weight = -1,
-                       const QVector<QPair<int, int>> &boldRanges = {});
+                       const QVector<QPair<int, int>> &boldRanges = {},
+                       TextDigits digits = TextDigits::Default);
 // Centers the ink of the letters vertically instead of the line box.
 void drawOpticalPrivateText(QPainter &painter, const QRect &area, const QString &text,
                             Qt::Alignment alignment = Qt::AlignLeft, int weight = -1,
-                            const QVector<QPair<int, int>> &boldRanges = {});
+                            const QVector<QPair<int, int>> &boldRanges = {},
+                            TextDigits digits = TextDigits::Default);
 // The same for one label of a row, such as a segment: a descender does not
 // lift it above the baseline that its neighbours share.
 void drawSegmentPrivateText(QPainter &painter, const QRect &area, const QString &text,
                             Qt::Alignment alignment = Qt::AlignHCenter);
 
-class PrivateTextLabel : public QLabel
-{
-public:
-    using QLabel::QLabel;
-
-    void setMaximumLines(int value)
-    {
-        maximumLines = value;
-        update();
-    }
-
-    void setHighlight(const QString &style, QColor color, int spacing)
-    {
-        highlightStyle = style;
-        highlightColor = color;
-        lineSpacing = spacing;
-        update();
-    }
-
-    int textWidth(const QString &value) const;
-    QString elidedText(const QString &value, int width) const;
-    QSize sizeHint() const override;
-    QSize minimumSizeHint() const override;
-
-protected:
-    void paintEvent(QPaintEvent *) override;
-
-private:
-    int maximumLines = 0;
-    QString highlightStyle;
-    QColor highlightColor;
-    int lineSpacing = 0;
-};
 } // namespace kobalt::ui

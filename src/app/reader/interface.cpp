@@ -1,10 +1,10 @@
 #include "app/reader_interface.h"
 #include "app/reader_window.h"
-#include "app/reader/views/opening.h"
+#include "app/reader/window/opening.h"
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
 #include "reading/header_footer.h"
-#include "reading/reading_density.h"
+#include "support/reading_density.h"
 
 namespace kobalt {
 namespace {
@@ -13,8 +13,9 @@ QSize readingViewport(QSize screen, const QJsonObject &preferences)
     namespace reading = ui::metrics::reading;
     const auto chrome =
             headerfooter::select(preferences, isPhoneScreen(screen, ui::density())).layout;
-    screen.rheight() -= (chrome.header() ? reading::stripHeight(chrome.headerSize) : 0)
-            + (chrome.footer() ? reading::stripHeight(chrome.footerSize) : 0)
+    screen.rheight() -=
+            (chrome.header() ? reading::stripHeight(chrome.headerSize, chrome.stripPadding) : 0)
+            + (chrome.footer() ? reading::stripHeight(chrome.footerSize, chrome.stripPadding) : 0)
             + (chrome.progressBar ? reading::progressHeight : 0);
     return screen;
 }

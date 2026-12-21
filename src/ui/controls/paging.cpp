@@ -1,12 +1,13 @@
-#include "ui/controls/text.h"
+#include "ui/controls/labels/interface_label.h"
 #include "paging.h"
+#include "widget_traits.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/fonts.h"
 #include "ui/style/private_text.h"
 #include "support/strings.h"
 #include "ui/input/input.h"
-#include "sliders.h"
+#include "ui/controls/sliders/range_overview.h"
 #include "page_scrubber.h"
 #include <QApplication>
 #include <QAbstractSlider>
@@ -26,8 +27,7 @@ bool turnVisiblePageControl(QWidget *scope, int direction)
     auto widgets = scope->findChildren<QWidget *>();
     widgets.prepend(scope);
     for (auto *widget : widgets) {
-        if (!widget->isVisible()
-            || (!dynamic_cast<PagerBar *>(widget) && !dynamic_cast<PageControls *>(widget)))
+        if (!widget->isVisible() || !dynamic_cast<PagerBar *>(widget))
             continue;
         int depth = 0;
         for (auto *parent = widget; parent && parent != scope; parent = parent->parentWidget())
@@ -39,8 +39,6 @@ bool turnVisiblePageControl(QWidget *scope, int direction)
     }
     QPushButton *button = nullptr;
     if (auto *pager = dynamic_cast<PagerBar *>(selected))
-        button = direction > 0 ? pager->next : pager->previous;
-    else if (auto *pager = dynamic_cast<PageControls *>(selected))
         button = direction > 0 ? pager->next : pager->previous;
     if (button && button->isVisible() && button->isEnabled())
         button->click();
@@ -55,12 +53,23 @@ class PageSwipes final : public QObject
 public:
     explicit PageSwipes(QWidget *pager) : QObject(pager), pager(pager)
     {
-        qApp->installEventFilter(this);
+        pager->installEventFilter(this);
     }
 
 protected:
     bool eventFilter(QObject *object, QEvent *event) override
     {
+        // A reader keeps several pagers in hidden panels. Only visible ones
+        // need to see input on other widgets in the application.
+        if (object == pager) {
+            if (event->type() == QEvent::Show)
+                qApp->installEventFilter(this);
+            else if (event->type() == QEvent::Hide) {
+                target.clear();
+                qApp->removeEventFilter(this);
+            }
+            return false;
+        }
         // An application-wide filter: check the event type first.
         switch (event->type()) {
         case QEvent::TouchCancel:
@@ -111,7 +120,7 @@ protected:
         // A hold may already have opened a menu. It must not also turn a page,
         // including when queued input arrives before the hold timer fires.
         const quint32 duration = quint32(mouse->timestamp()) - timestamp;
-        const bool held = receiver->property("reader_swipe_hold").toBool()
+        const bool held = WidgetTraits::preservesHold(receiver)
                 && (elapsed.elapsed() >= metrics::input::longPressMilliseconds
                     || (timestamp && duration >= metrics::input::longPressMilliseconds));
         if (mouse->button() != Qt::LeftButton || !swipe || !eligible(receiver))
@@ -136,7 +145,7 @@ private:
         if (!scope || (widget != scope && !scope->isAncestorOf(widget)))
             return false;
         for (auto *ancestor = widget; ancestor; ancestor = ancestor->parentWidget()) {
-            if (ancestor == pager || ancestor->property("reader_owns_swipes").toBool()
+            if (ancestor == pager || WidgetTraits::ownsSwipes(ancestor)
                 || qobject_cast<QAbstractSlider *>(ancestor) || qobject_cast<QLineEdit *>(ancestor)
                 || qobject_cast<QAbstractScrollArea *>(ancestor)
                 || dynamic_cast<RangeOverview *>(ancestor)
@@ -145,8 +154,7 @@ private:
             // The innermost paginated panel owns the gesture.
             for (auto *child :
                  ancestor->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
-                if (child != pager && child->isVisible()
-                    && (dynamic_cast<PagerBar *>(child) || dynamic_cast<PageControls *>(child)))
+                if (child != pager && child->isVisible() && dynamic_cast<PagerBar *>(child))
                     return false;
             if (ancestor == scope)
                 return true;
@@ -196,7 +204,7 @@ PagerBar::PagerBar(QWidget *parent, const QString &prefix) : QWidget(parent)
     counter = new ui::InterfaceLabel(this);
     counter->setObjectName(prefix + "Page");
     counter->setAlignment(Qt::AlignCenter);
-    readerStyle(counter, styles::font(metrics::chrome::countText) + "background:transparent;");
+    setTreeLook(counter, looks::font(metrics::chrome::countText).transparent());
     previous = new CellButton(ControlIcon::Previous, this);
     previous->setObjectName(prefix + "Previous");
     next = new CellButton(ControlIcon::Next, this);
@@ -212,10 +220,8 @@ PagerBar::PagerBar(QWidget *parent, const QString &prefix) : QWidget(parent)
     continuationHint->setTextFormat(Qt::PlainText);
     continuationHint->setAlignment(Qt::AlignCenter);
     continuationHint->setAttribute(Qt::WA_TransparentForMouseEvents);
-    readerStyle(
-            continuationHint,
-            styles::font(metrics::chrome::descriptionText)
-                    + "font-style:italic;color:palette(placeholder-text);background:transparent;");
+    setTreeLook(continuationHint,
+                looks::font(metrics::chrome::descriptionText).slanted().captionInk().transparent());
     continuationHint->hide();
 }
 
@@ -232,10 +238,13 @@ void PagerBar::setBlankArea(const QRect &bounds)
 
 void PagerBar::updateHint()
 {
-    const auto hint = continuationHint->sizeHint();
-    const int minimumHeight = qMax(ui::px(48), hint.height() + 2 * ui::px(8));
-    const bool fits = blankArea.height() >= minimumHeight && blankArea.width() >= hint.width();
-    if (page + 1 >= count || !fits) {
+    bool fits = page + 1 < count && blankArea.height() >= ui::px(48) && blankArea.width() > 0;
+    if (fits) {
+        const auto hint = continuationHint->sizeHint();
+        fits = blankArea.height() >= hint.height() + 2 * ui::px(8)
+                && blankArea.width() >= hint.width();
+    }
+    if (!fits) {
         // Hide at the old bounds so Qt5 invalidates every painted hint pixel.
         // Resizing to an empty blank area first can leave those pixels behind.
         continuationHint->hide();
@@ -245,7 +254,9 @@ void PagerBar::updateHint()
             { blankArea.topLeft(),
               QSize(qMax(0, blankArea.width()), qMax(0, blankArea.height())) });
     continuationHint->show();
-    continuationHint->raise();
+    // Keep the hint on the pager's layer when a keyboard or dialog covers the list.
+    if (parentWidget())
+        continuationHint->stackUnder(this);
 }
 
 void PagerBar::resizeEvent(QResizeEvent *)
@@ -288,6 +299,12 @@ void PagerBar::setPage(int page, int count, const QString &label, bool wrap, con
     setVisible(count > 1 || showSinglePage);
 }
 
+void PagerBar::onTurn(QObject *context, std::function<void(int direction)> turn)
+{
+    connect(previous, &QPushButton::clicked, context, [turn] { turn(-1); });
+    connect(next, &QPushButton::clicked, context, [turn] { turn(1); });
+}
+
 int PagerBar::turnTarget(int direction) const
 {
     if (count <= 1 || direction == 0) {
@@ -298,100 +315,5 @@ int PagerBar::turnTarget(int direction) const
         return target < 0 ? count - 1 : target >= count ? 0 : target;
     }
     return qBound(0, target, count - 1);
-}
-
-PageControls::PageControls(QWidget *parent, const QString &prefix, bool compact)
-    : QWidget(parent), compact(compact)
-{
-    new PageSwipes(this);
-    // The enclosing panel owns the background and perimeter. A full-width
-    // pager must not paint over its dropdown's left and right borders.
-    setProperty("reader_paging", true);
-    readerStyle(this, "QWidget[reader_paging=\"true\"]{background:transparent;}");
-    counter = new ui::InterfaceLabel(this);
-    counter->setObjectName(prefix + "Page");
-    counter->setAlignment(Qt::AlignCenter);
-    previous = new Button(this);
-    previous->setObjectName(prefix + "Previous");
-    next = new Button(this);
-    next->setObjectName(prefix + "Next");
-    iconAction(previous, ControlIcon::Previous, strings::get("common.previous_page"));
-    iconAction(next, ControlIcon::Next, strings::get("common.next_page"));
-    for (auto *button : { previous, next })
-        button->setFocusPolicy(Qt::NoFocus);
-    setFixedHeight(metrics::navigation::height);
-}
-
-void PageControls::setCompact(bool value)
-{
-    compact = value;
-    arrange();
-}
-
-void PageControls::resizeEvent(QResizeEvent *)
-{
-    arrange();
-}
-
-void PageControls::arrange()
-{
-    const int margin = compact ? metrics::navigation::compactMargin : metrics::navigation::margin;
-    const int buttonWidth =
-            compact ? metrics::navigation::compactButtonWidth : metrics::navigation::buttonWidth;
-    const int side = margin + buttonWidth + metrics::control::itemGap;
-    previous->setGeometry(margin, 0, buttonWidth, height());
-    next->setGeometry(width() - margin - buttonWidth, 0, buttonWidth, height());
-    counter->setGeometry(side, 0, qMax(1, width() - 2 * side), height());
-}
-
-void PageControls::setPage(int page, int count)
-{
-    count = qMax(1, count);
-    page = qBound(0, page, count - 1);
-    counter->setText(strings::get("common.page_fraction").arg(page + 1).arg(count));
-    previous->setEnabled(page > 0);
-    next->setEnabled(page + 1 < count);
-}
-
-PageNavigation::PageNavigation(QWidget *parent, const QString &prefix)
-{
-    title = new PrivateTextLabel(parent);
-    title->setObjectName(prefix + "Title");
-    title->setAlignment(Qt::AlignCenter);
-    title->setTextFormat(Qt::PlainText);
-    readerStyle(title, styles::font(metrics::text::pageHeading, true));
-    back = new BackButton(strings::get("common.back"), parent);
-    back->setObjectName(prefix + "Back");
-    back->setFocusPolicy(Qt::NoFocus);
-    paging = new PageControls(parent, prefix);
-    counter = paging->counter;
-    previous = paging->previous;
-    next = paging->next;
-}
-
-void PageNavigation::layout(const QSize &size, bool compact)
-{
-    const int width = size.width(), height = size.height();
-    title->setVisible(!compact);
-    back->setVisible(!compact);
-    title->setGeometry(metrics::navigation::headingSide, metrics::navigation::headingTop,
-                       qMax(1, width - 2 * metrics::navigation::headingSide),
-                       metrics::navigation::height);
-    back->setGeometry(metrics::navigation::backLeft, metrics::navigation::headingTop,
-                      metrics::navigation::backWidth, metrics::navigation::height);
-    const int y =
-            height - (compact ? metrics::navigation::compactBottom : metrics::navigation::bottom);
-    paging->setGeometry(0, y, width, metrics::navigation::height);
-    paging->setCompact(compact);
-}
-
-void PageNavigation::setPage(int page, int count)
-{
-    paging->setPage(page, count);
-}
-
-void PageNavigation::setPagingVisible(bool visible)
-{
-    paging->setVisible(visible);
 }
 } // namespace kobalt::ui

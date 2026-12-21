@@ -1,7 +1,8 @@
-#include "../standalone/canvas.h"
-#include "../standalone/reader.h"
-#include "../standalone/start_screen.h"
-#include "keyboard.h"
+#include "hosts/shared/canvas.h"
+#include "hosts/shared/library_progress.h"
+#include "hosts/shared/library_sleep_frame.h"
+#include "hosts/shared/reader_lifecycle_controller.h"
+#include "hosts/shared/start_screen.h"
 #include "lifecycle.h"
 #include "light_device.h"
 #include "services.h"
@@ -12,9 +13,11 @@
 #include "ui/style/fonts.h"
 #include "library/library_store.h"
 #include "library/scanner.h"
-#include "reading/reading_density.h"
-#include "reading/sleep_screen.h"
+#include "support/reading_density.h"
+#include "model/sleep_settings.h"
+#include "render/sleep_paint.h"
 #include "storage/reader_storage.h"
+#include "app/reader/annotations/annotation_exporter.h"
 #include "support/diagnostics.h"
 #include "support/strings.h"
 #include <QAbstractButton>
@@ -84,9 +87,11 @@ private:
 class Window : public QWidget {
 public:
     Window(EngineFontInputs fonts, QString placeholder, std::shared_ptr<kindle::LightDevice> light)
-        : controller(storage::Paths{homeFolder() + "/state/config"}, std::move(fonts), std::move(placeholder),
-                     [this, light] { return kindle::readerServices(light, {keyboard, sleepScreen}); }, [](Qt::ScreenOrientation) {}),
-          store(homeFolder() + "/state/config", std::make_shared<library::LocalSource>()) {
+        : sleepScreen(new kindle::SleepScreen(this)),
+          controller(storage::Paths{homeFolder() + "/state/config"}, std::move(fonts), std::move(placeholder),
+                     [this, light] { return kindle::readerServices(light, sleepScreen, configFolder()); },
+                     [](Qt::ScreenOrientation) {}),
+          store(configFolder(), std::make_shared<library::LocalSource>()) {
         setWindowTitle("Kobalt");
         QPalette colors;
         colors.setColor(QPalette::Window, Qt::white);
@@ -97,62 +102,77 @@ public:
         setAutoFillBackground(true);
         layout = new QStackedLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
-        start = new standalone::StartScreen(kindle::readerServices(light, {}).presentation, store);
-        start->setDark(controller.preferences().value("dark_mode").toBool(false));
-        // No document pickers on the Kindle, and no back key: the library's More sheet offers Exit.
-        start->setHostActions(false, true);
+        controller.setDocumentCacheDirectory(storage::Paths{configFolder()}.documentCache());
+        controller.setUserDictionaryDirectory(QDir::cleanPath(QDir(configFolder()).absoluteFilePath("../dictionaries")));
+        const auto host = kindle::readerServices(light, sleepScreen, configFolder());
+        // Books come from the documents folder only: no document pickers, so the library offers a rescan instead.
+        // There is no back key: the library's More sheet offers Exit.
+        start = new shell::StartScreen(host.display.presentation, store, {}, this, libraryFolder(), QGraphicsItem::NoCache);
+        start->setKeyboardFactory(host.integrations.keyboard);
+        start->applyLibraryTheme(controller.preferences(), controller.fontSources());
+        start->setLibraryExitAction([this] { close(); });
         installLibrarySettings(light);
-        canvas = new standalone::WidgetCanvas(this);
+        canvas = new shell::WidgetCanvas(this, QGraphicsItem::NoCache);
         layout->addWidget(start);
         layout->addWidget(canvas);
         canvas->viewportResized = [this] { canvas->fitContent(); };
         if (qEnvironmentVariableIntValue("KOBALT_KINDLE_TRACE")) {
-            const auto battery = kindle::readerServices(light, {}).battery();
+            const auto battery = host.hardware.battery();
             qInfo() << "kindle battery" << battery.percent << "charging" << battery.charging << "full" << battery.fullyCharged;
         }
-        // There is no system keyboard: dock Kobalt's own while a text field, in the library or a reader, has focus.
-        // The fields live inside graphics scenes, where the application's focus widget is the view, not the field,
-        // so the field's own focus events are the signal.
-        keyboard = new kindle::OnScreenKeyboard(this);
-        sleepScreen = new kindle::SleepScreen(this, storage::Paths{homeFolder() + "/state/config"}.sleepScreen());
         // Tells the display plugin that this process paints the sleep picture: it waits for it before pausing.
         qApp->setProperty("kindlefb_sleep_screen", true);
         qApp->installEventFilter(this);
-        connect(start, &standalone::StartScreen::bookRequested, this, &Window::openBook);
-        connect(start, &standalone::StartScreen::exitRequested, this, &QWidget::close);
-        connect(start, &standalone::StartScreen::markUnreadRequested, this, [this](const QString &key) {
+        connect(start, &shell::StartScreen::bookRequested, this, [this](const QString &key) { openBook(key); });
+        connect(start, &shell::StartScreen::passageRequested, this, [this](const QString &key) { openBook(key); });
+        start->bindOpening(controller, [this] { controller.close(); });
+        connect(&controller, &ReaderLifecycleController::exitRequested, this, [this] { controller.close(); });
+        connect(start, &shell::StartScreen::markUnreadRequested, this, [this](const QString &key) {
             if (controller.resetBook(key))
                 store.setMark(key, library::Book::Mark::Unread);
             else
                 start->showLibraryError(tr("The book's reading settings and position could not be reset."));
         });
         // Books stay where they are: removing one only forgets it, and folders are fixed to the documents folder.
-        connect(start, &standalone::StartScreen::removeBookRequested, this, [this](const QString &key) {
+        connect(start, &shell::StartScreen::removeBookRequested, this, [this](const QString &key) {
             store.removeBook(key);
         });
-        connect(&controller, &standalone::ReaderController::openingProgress, start, &standalone::StartScreen::setProgress);
-        connect(&controller, &standalone::ReaderController::opened, this, [this] {
+        connect(&controller, &ReaderLifecycleController::opened, this, [this] {
+            const auto &path = controller.path();
+            if (store.index().books.contains(path)) {
+                openedKey = path;
+                store.setOpened(openedKey);
+            }
+            controller.enableRecentBooks(store);
             auto *reader = controller.window();
             canvas->setContent(reader, true, 1.0);
             setPalette(reader->palette());
             layout->setCurrentWidget(canvas);
             canvas->fitContent();
+            start->releaseOpening();
             reader->show();
             setUpdatesEnabled(true);
             reader->checkpoint();
             qInfo() << "Kobalt frame ready";
         });
-        connect(&controller, &standalone::ReaderController::failed, this, [this](const QString &error) {
+        connect(&controller, &ReaderLifecycleController::failed, this, [this](const QString &error) {
             failed = true;
             setPalette(start->palette());
             start->showLibraryError(error);
             layout->setCurrentWidget(start);
             qWarning() << "Kobalt reader error:" << error;
         });
-        connect(&controller, &standalone::ReaderController::closed, this, [this] {
-            recordProgress();
+        connect(&controller, &ReaderLifecycleController::closed, this, [this] {
+            shell::recordLibraryProgress(controller, store, openedKey);
             setPalette(start->palette());
-            start->setDark(controller.preferences().value("dark_mode").toBool(false));
+            start->applyLibraryTheme(controller.preferences(), controller.fontSources());
+            const auto recent = controller.takeRecentBook(store);
+            if (!closing && !recent.isEmpty()) {
+                openBook(recent);
+                return;
+            }
+            if (!closing)
+                controller.prepareReaderControls(pixels());
             if (!failed)
                 start->showLibrary();
             layout->setCurrentWidget(start);
@@ -173,49 +193,16 @@ public:
             if (state != Qt::ApplicationActive && controller.window())
                 controller.window()->checkpoint();
         });
-        library::Folder documents{libraryFolder(), tr("Documents")};
-        bool known = false;
-        for (const auto &folder : store.index().folders)
-            known = known || folder.key == documents.key;
-        if (!known && QFileInfo(documents.key).isDir())
-            store.addFolder(documents);
-        QTimer::singleShot(0, this, [this] {
-            if (store.index().settings.checkAtStart)
+        // Start scanning before the first paint, so the library never shows "Add your first book" while the folder
+        // still has unread entries.
+        const QFileInfo documents(libraryFolder());
+        if (documents.isDir()) {
+            if (!store.index().hasFolder(libraryFolder()))
+                store.addFolder({libraryFolder(), documents.fileName()});
+            else if (store.index().settings.checkAtStart)
                 store.scan();
-        });
-        // Test hook: open a book without touch input, after the window has settled.
-        // Test hook: KOBALT_KINDLE_TYPE taps text out on the keyboard, in the library search or, with
-        // KOBALT_KINDLE_OPEN, in the book's search. "<shift>", "<back>", "<space>", "<enter>", "?123" and "abc"
-        // in angle brackets name the other keys.
-        const auto typed = qEnvironmentVariable("KOBALT_KINDLE_TYPE");
-        if (!typed.isEmpty()) {
-            const bool inBook = !qEnvironmentVariableIsEmpty("KOBALT_KINDLE_OPEN");
-            const char *opener = inBook ? "rrSearchOpen" : "librarySearch";
-            // The library and the reader are drawn inside canvases, so they are not among the window's children.
-            QTimer::singleShot(inBook ? 12000 : 3000, this, [opener] {
-                for (auto *widget : QApplication::allWidgets())
-                    if (widget->objectName() == opener)
-                        static_cast<QAbstractButton *>(widget)->click();
-            });
-            QTimer::singleShot(inBook ? 14000 : 5000, this, [this, typed] {
-                for (qsizetype i = 0; i < typed.size(); ++i) {
-                    QString label(typed[i]);
-                    if (typed[i] == '<' && typed.indexOf('>', i) > i) {
-                        label = typed.mid(i, typed.indexOf('>', i) - i + 1);
-                        i += label.size() - 1;
-                    }
-                    if (label == "<dismiss>") {
-                        keyboard->dismiss();
-                    } else if (label == "<submit>") {
-                        for (auto *widget : QApplication::allWidgets())
-                            if (widget->objectName() == "rrSearchSubmit")
-                                static_cast<QAbstractButton *>(widget)->click();
-                    } else if (!keyboard->tap(label)) {
-                        qWarning() << "KOBALT_KINDLE_TYPE: no key" << label;
-                    }
-                }
-            });
         }
+        QTimer::singleShot(0, this, [this] { controller.prepareReaderControls(pixels()); });
         // Test hook: KOBALT_KINDLE_TLSCHECK=<url> fetches the URL once, logs the TLS library, the CA count, the result and
         // any certificate errors, then exits.
         if (const auto url = qEnvironmentVariable("KOBALT_KINDLE_TLSCHECK"); !url.isEmpty())
@@ -271,18 +258,20 @@ public:
 
 private:
     // Declared first: the reader's services are built from it, and a reader may be opened at any time.
-    kindle::OnScreenKeyboard *keyboard = nullptr;
     kindle::SleepScreen *sleepScreen = nullptr;
-    standalone::ReaderController controller;
+    ReaderLifecycleController controller;
     library::Store store;
     kindle::Lifecycle lifecycle;
     QStackedLayout *layout;
-    standalone::StartScreen *start;
-    standalone::WidgetCanvas *canvas;
+    shell::StartScreen *start;
+    shell::WidgetCanvas *canvas;
     QString openedKey;
     bool closing = false, failed = false, layoutRepairPending = false, asleep = false;
     // The battery state the library's sleep screen shows.
     BatteryStatus sleepBattery;
+    static QString configFolder() {
+        return homeFolder() + "/state/config";
+    }
     // A change to the file that every book's settings share. The rest of the file stays as it was.
     void editPreferences(const std::function<void(QJsonObject &)> &edit) {
         const auto path = storage::Paths{homeFolder() + "/state/config"}.preferences();
@@ -299,8 +288,8 @@ private:
     // The library's header shows the clock and battery. Its Settings page shows the front light, and the choices that
     // every book follows and a book's own settings also offer: dark mode and the sleep screen.
     void installLibrarySettings(const std::shared_ptr<kindle::LightDevice> &light) {
-        const auto host = kindle::readerServices(light, {});
-        const library::LibraryView::HeaderStatusSource status = [clock = host.clock, battery = host.battery] {
+        const auto host = kindle::readerServices(light, sleepScreen, configFolder());
+        const library::LibraryView::HeaderStatusSource status = [clock = host.lifecycle.clock, battery = host.hardware.battery] {
             const auto level = battery();
             return library::LibraryView::HeaderStatus{clock(), level.percent, level.charging};
         };
@@ -310,7 +299,7 @@ private:
                         [this] { return controller.preferences().value("dark_mode").toBool(false) ? 1 : 0; },
                         [this](int on) {
                             editPreferences([on](QJsonObject &preferences) { preferences["dark_mode"] = on != 0; });
-                            start->setDark(on != 0);
+                            start->applyLibraryTheme(controller.preferences(), controller.fontSources());
                         }});
         // The design decides the backdrop and the status as well. Every design but Overlay is offered: that one needs
         // PNG folders the Kindle host does not provide. The reader's own settings show previews.
@@ -321,10 +310,9 @@ private:
                 continue;
             const bool stock = design == sleep::Design::Stock;
             designs.append(design);
-            names << (stock && !host.stockSleepLabel.isEmpty()
-                          ? host.stockSleepLabel
-                          : strings::get(QStringLiteral("sleep.design_%1").arg(sleep::value(design)).toLatin1().constData()));
-            details << (stock ? host.stockSleepDescription : QString());
+            names << (stock ? tr("Page as it is")
+                            : strings::get(QStringLiteral("sleep.design_%1").arg(sleep::value(design)).toLatin1().constData()));
+            details << (stock ? tr("The page stays on the screen while the device sleeps.") : QString());
         }
         options.append({"sleep", strings::get("settings.sleep_screen"),
                         tr("What the screen shows while the device sleeps. A book's settings preview the designs."),
@@ -342,7 +330,7 @@ private:
                             });
                         }});
         // The hook runs for every library view the start screen builds, so a rebuild at a new text size keeps these.
-        start->setLibraryHook([status, options, light = host.light](library::LibraryView &view) {
+        start->setLibraryHook([status, options, light = host.hardware.light](library::LibraryView &view) {
             view.setStatus(status);
             view.setHostSettings(options, light);
         });
@@ -368,9 +356,7 @@ private:
             (!charging || battery.percent == sleepBattery.percent))
             return;
         sleepBattery = battery;
-        const auto preferences = controller.preferences();
-        sleepScreen->refresh(sleepScreen->libraryPicture(size(), battery, preferences),
-                             rect());
+        sleepScreen->refresh(libraryPicture(battery), rect());
     }
     // The reader saves its place and builds its sleep image (cover or dimmed page, with progress and battery), then
     // hands the screen to it. The first choice, or any state the reader will not capture (a dialog open, a preview),
@@ -385,7 +371,7 @@ private:
             const auto mode = sleep::mode(preferences);
             const auto battery = kindle::batteryStatus();
             if (mode != sleep::Mode::Stock && start->isVisible() && !closing &&
-                sleepScreen->present(sleepScreen->libraryPicture(size(), battery, preferences))) {
+                sleepScreen->present(libraryPicture(battery))) {
                 sleepBattery = battery;
                 asleep = true;
             }
@@ -420,37 +406,24 @@ private:
         reader->prepareWake();
         reader->wakeReader();
     }
-    void recordProgress() {
-        if (openedKey.isEmpty())
-            return;
-        const auto progress = library::savedProgress(controller.savedState(openedKey));
-        store.setProgress(std::exchange(openedKey, {}), progress.percent, progress.finished);
+    // The last read book's sleep screen in the chosen design with the current battery, as the Kobo home screen
+    // shows it; null when the design is the page as it is.
+    QImage libraryPicture(const BatteryStatus &battery) const {
+        return shell::librarySleepFrame(controller, store, size(), battery, QTime::currentTime().toString("HH:mm"),
+                                        false);
     }
     void openBook(const QString &path) {
-        if (closing)
+        if (closing || !controller.idle())
             return;
-        recordProgress();
         const auto key = QFileInfo(path).absoluteFilePath();
         if (!store.index().books.contains(key))
-            store.addBook(path);
-        openedKey = store.index().books.contains(key) ? key : QString();
-        if (!openedKey.isEmpty())
-            store.setOpened(openedKey);
+            store.addBook(key);
         failed = false;
-        start->showOpening();
+        start->showOpening(key, shell::StartScreen::Origin::Library);
         layout->setCurrentWidget(start);
-        controller.open(path, pixels());
+        controller.open(key, pixels());
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
-        if (event->type() == QEvent::FocusIn) {
-            auto *edit = qobject_cast<QLineEdit *>(watched);
-            if (edit && !edit->isReadOnly()) {
-                keyboard->submitted = {};
-                keyboard->attach(edit);
-            }
-        } else if (event->type() == QEvent::FocusOut && watched == keyboard->target()) {
-            keyboard->dismiss();
-        }
         auto *reader = controller.window();
         if (reader && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
             auto *widget = qobject_cast<QWidget *>(watched);
@@ -471,11 +444,6 @@ private:
             }
         }
         return QWidget::eventFilter(watched, event);
-    }
-    void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
-        if (keyboard && keyboard->isVisible())
-            keyboard->place();
     }
     void closeEvent(QCloseEvent *event) override {
         if (closing && controller.idle()) {
@@ -553,6 +521,8 @@ int main(int argc, char **argv) {
     // Books size images in CSS pixels, at 96 per inch: a 736 pixel figure is 7.7 inches. On this 10.2 inch panel at
     // the interface density that is the whole page, so CSS lengths use a lower density (KOReader's 160 by default).
     cssPpi.store(qBound(48, qEnvironmentVariableIntValue("KOBALT_KINDLE_CSS_DPI") ? qEnvironmentVariableIntValue("KOBALT_KINDLE_CSS_DPI") : 160, 600));
+    // The Scribe's page is 4.6 million pixels, a little above the default cap of the sleep screens.
+    sleep::maxSleepPixels.store(6 * 1024 * 1024);
     ui::setDensity(density);
     if (qEnvironmentVariableIntValue("KOBALT_KINDLE_TRACE"))
         app.installEventFilter(new Trace(&app));

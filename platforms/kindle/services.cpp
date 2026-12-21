@@ -1,6 +1,7 @@
 #include "services.h"
 #include "ui/style/fonts.h"
-#include "keyboard.h"
+#include "ui/controls/keyboard.h"
+#include "dictionaries/stardict.h"
 #include "sleep_screen.h"
 #include "support/strings.h"
 #include "light_device.h"
@@ -8,7 +9,6 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QKeyEvent>
-#include <QLineEdit>
 #include <QPointer>
 #include <QTime>
 #include <vector>
@@ -98,24 +98,6 @@ private:
     int start = 0;
     bool active = false;
 };
-// Downloadable StarDict dictionaries are not wired up on this host yet.
-class Dictionary final : public DictionaryService {
-public:
-    QVector<DictionaryChoice> choices() const override {
-        return {};
-    }
-    bool select(const QString &, const QString &, QString *error) override {
-        if (error)
-            *error = QStringLiteral("No dictionary installed.");
-        return false;
-    }
-    DictionaryResult lookup(const QString &, const QString &word) override {
-        DictionaryResult result;
-        result.word = word;
-        result.error = QStringLiteral("No dictionary installed.");
-        return result;
-    }
-};
 // The gauge and the chargers are listed under /sys/class/power_supply. A battery that reports a capacity gives the
 // percentage; any mains or USB supply that is online means the device is charging.
 BatteryStatus readBattery() {
@@ -145,44 +127,6 @@ BatteryStatus readBattery() {
         result.charging = true;
     return result;
 }
-// The search panel's keyboard: the window's on-screen keyboard, which the window docks above everything else. The
-// panel sits in a scaled canvas, so the keyboard stays outside it, in window pixels.
-class Keyboard final : public KeyboardController {
-public:
-    Keyboard(OnScreenKeyboard *dock, QLineEdit *editor) : dock(dock), editor(editor) {}
-    ~Keyboard() override {
-        release();
-    }
-    bool show() override {
-        if (!editor || !dock)
-            return false;
-        // Focusing the editor docks the keyboard for it and drops any earlier Enter handler.
-        editor->setFocus();
-        dock->submitted = [this] {
-            if (submitted)
-                submitted();
-        };
-        dock->attach(editor);
-        return true;
-    }
-    void hide() override {
-        release();
-    }
-    void place() override {
-        if (dock && dock->isVisible() && dock->target() == editor)
-            dock->place();
-    }
-
-private:
-    QPointer<OnScreenKeyboard> dock;
-    QPointer<QLineEdit> editor;
-    void release() {
-        if (!dock || dock->target() != editor)
-            return;
-        dock->submitted = {};
-        dock->dismiss();
-    }
-};
 // The window's sleep screen shows the reader's sleep image; the panel keeps it while the device sleeps.
 class Presentation final : public WindowPresentation {
 public:
@@ -196,7 +140,7 @@ public:
     bool supportsSleepScreen() const override {
         return !sleep.isNull();
     }
-    bool presentSleepScreen(QImage image, Qt::ScreenOrientation) override {
+    bool presentSleepScreen(QImage image, Qt::ScreenOrientation, bool) override {
         return sleep && sleep->present(image);
     }
     bool updateSleepScreen(QImage image, const QRect &damage) override {
@@ -205,10 +149,6 @@ public:
     void clearSleepScreen() override {
         if (sleep)
             sleep->clear();
-    }
-    void saveSleepScreen(const sleep::Snapshot &snapshot) override {
-        if (sleep)
-            sleep->remember(snapshot);
     }
     void acceptHandoff(QDialog &, const std::function<void()> &accept) override {
         accept();
@@ -244,66 +184,62 @@ void notifyBatteryObservers() {
 BatteryStatus batteryStatus() {
     return readBattery();
 }
-ReaderHostServices readerServices(std::shared_ptr<LightDevice> light, const HostWidgets &widgets) {
+ReaderHostServices readerServices(std::shared_ptr<LightDevice> light, SleepScreen *sleep, const QString &config) {
     ReaderHostServices result;
+    result.hardware.deviceName = QStringLiteral("Kindle");
     // The reader's back button returns to Kobalt's library; the library's More menu leaves the application.
-    result.backButtonLabel = strings::get("library.title");
-    // The Amazon screen saver is not available while Kobalt runs: the first choice leaves the page as it is.
-    // The Scribe's page is 4.6 million pixels, a little above the default cap.
-    result.maxSleepPixels = 6 * 1024 * 1024;
-    result.stockSleepLabel = QObject::tr("Page as it is");
-    result.stockSleepDescription = QObject::tr("The page stays on the screen while the device sleeps.");
+    result.display.backButtonLabel = strings::get("library.title");
+    // The Amazon screen saver is not available while Kobalt runs: the first design leaves the page as it is.
+    result.lifecycle.showStockSleepScreen = true;
     // The Scribe panel is monochrome: colorDisplay stays unset.
-    result.browserAvailable = [] {
+    result.integrations.browserAvailable = [] {
         return false;
     };
-    result.openBrowser = [](const QUrl &, QWidget *) {
+    result.integrations.openBrowser = [](const QUrl &, QWidget *, BrowserMode) {
         return false;
     };
-    result.clock = [] {
+    result.lifecycle.clock = [] {
         return QTime::currentTime().toString("HH:mm");
     };
-    result.battery = [] {
+    result.hardware.battery = [] {
         return readBattery();
     };
-    result.observeBattery = [](QObject *context, std::function<void()> changed) {
+    result.hardware.observeBattery = [](QObject *context, std::function<void()> changed) {
         batteryObservers().push_back({context, std::move(changed)});
     };
-    result.pageButtons = [] {
+    result.hardware.pageButtons = [] {
         return false;
     };
-    result.reverseLandscapeButtons = [] {
+    result.hardware.reverseLandscapeButtons = [] {
         return false;
     };
-    result.pageButtonDirection = [](QKeyEvent *) {
+    result.hardware.pageButtonDirection = [](QKeyEvent *) {
         return 0;
     };
-    result.fontFamilies = [] {
+    result.display.fontFamilies = [] {
         return QStringList{};
     };
-    result.uiFont = [] {
+    result.display.uiFont = [] {
         return ui::interfaceFont();
     };
-    result.suspended = [] {
+    result.lifecycle.suspended = [] {
         return QGuiApplication::applicationState() != Qt::ApplicationActive;
     };
-    result.lightAvailable = [light] {
+    result.hardware.lightAvailable = [light] {
         return light && light->available();
     };
-    result.animationSupport = [] {
+    result.display.animationSupport = [] {
         return PageAnimationSupport::Unavailable;
     };
-    result.cancelAnimation = [] {};
-    result.light = [light](QWidget *) {
+    result.display.cancelAnimation = [] {};
+    result.hardware.light = [light](QWidget *) {
         return std::make_unique<Light>(light);
     };
-    result.dictionary = [] {
-        return std::make_unique<Dictionary>();
+    result.integrations.dictionary = [path = QDir::cleanPath(QDir(config).absoluteFilePath("../dictionaries"))] {
+        return std::make_unique<FolderDictionaries>(path);
     };
-    result.keyboard = [keyboard = widgets.keyboard](QWidget *, QLineEdit *editor) {
-        return std::make_unique<Keyboard>(keyboard, editor);
-    };
-    result.presentation = [sleep = widgets.sleep](QWidget *) {
+    result.integrations.keyboard = ui::makeWidgetKeyboard;
+    result.display.presentation = [sleep](QWidget *) {
         return std::make_unique<Presentation>(sleep);
     };
     return result;

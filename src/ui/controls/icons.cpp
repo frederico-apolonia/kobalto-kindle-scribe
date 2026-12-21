@@ -1,8 +1,9 @@
 #include "icons.h"
-#include "buttons.h"
+#include "ui/controls/buttons/button.h"
 #include "ui/style/metrics.h"
 #include "ui/style/theme.h"
 #include <QIconEngine>
+#include <QImage>
 #include <QCache>
 #include <QHash>
 #include <QDataStream>
@@ -15,6 +16,222 @@
 #include "reader_icon_vectors.h"
 
 namespace kobalt::ui {
+namespace {
+constexpr struct
+{
+    IconStyle style;
+    const char *id;
+} iconStyles[] = { { IconStyle::Plain, "plain" },     { IconStyle::Tiles, "tiles" },
+                   { IconStyle::Rings, "rings" },     { IconStyle::SoftDisc, "soft_disc" },
+                   { IconStyle::Keyline, "keyline" }, { IconStyle::InsetBadge, "inset_badge" } };
+} // namespace
+
+QStringList iconStyleIds()
+{
+    QStringList ids;
+    for (const auto &entry : iconStyles)
+        ids.append(QString::fromLatin1(entry.id));
+    return ids;
+}
+
+QString iconStyleId(IconStyle style)
+{
+    for (const auto &entry : iconStyles)
+        if (entry.style == style)
+            return QString::fromLatin1(entry.id);
+    return QStringLiteral("plain");
+}
+
+IconStyle iconStyleFromId(const QString &id)
+{
+    if (id == "pastel")
+        return IconStyle::Tiles;
+    for (const auto &entry : iconStyles)
+        if (id == QLatin1String(entry.id))
+            return entry.style;
+    return IconStyle::Plain;
+}
+
+QString iconColorId(IconColor color)
+{
+    if (color == IconColor::NickelRed)
+        return QStringLiteral("nickel_red");
+    if (color == IconColor::NickelBlue)
+        return QStringLiteral("nickel_blue");
+    if (color == IconColor::Variety)
+        return QStringLiteral("color");
+    if (color == IconColor::Monochrome)
+        return QStringLiteral("monochrome");
+    return QStringLiteral("default");
+}
+
+IconColor iconColorFromId(const QString &id)
+{
+    if (id == "nickel_red")
+        return IconColor::NickelRed;
+    if (id == "nickel_blue")
+        return IconColor::NickelBlue;
+    if (id == "color")
+        return IconColor::Variety;
+    if (id == "monochrome")
+        return IconColor::Monochrome;
+    return IconColor::Default;
+}
+
+IconStyle widgetIconStyle(const QWidget *widget)
+{
+    for (; widget; widget = widget->parentWidget()) {
+        const auto value = widget->property("kobalt_icon_style");
+        if (value.isValid())
+            return static_cast<IconStyle>(value.toInt());
+    }
+    return IconStyle::Plain;
+}
+
+IconColor tabIconColor(const QWidget *widget)
+{
+    for (; widget; widget = widget->parentWidget()) {
+        const auto value = widget->property("kobalt_icon_color");
+        if (value.isValid())
+            return static_cast<IconColor>(value.toInt());
+    }
+    return IconColor::Monochrome;
+}
+
+namespace {
+struct IconPaintColors
+{
+    QColor paper;
+    QColor ink;
+};
+
+IconPaintColors iconPaintColors(IconStyle style, ControlIcon icon, const QColor &normalInk,
+                                IconColor color)
+{
+    const bool lightInk = normalInk.lightness() > 128;
+    QColor paper, ink;
+    switch (icon) {
+    case ControlIcon::Chapters:
+    case ControlIcon::System:
+    case ControlIcon::Bookmark:
+        paper = QColor(255, 204, 215);
+        ink = QColor(124, 32, 66);
+        break;
+    case ControlIcon::Compass:
+    case ControlIcon::Display:
+    case ControlIcon::Sync:
+        paper = QColor(171, 231, 218);
+        ink = QColor(16, 87, 77);
+        break;
+    case ControlIcon::Typography:
+    case ControlIcon::Styling:
+    case ControlIcon::Annotate:
+        paper = QColor(225, 203, 250);
+        ink = QColor(93, 48, 134);
+        break;
+    case ControlIcon::Light:
+    case ControlIcon::Layout:
+    case ControlIcon::Swipe:
+    case ControlIcon::Undo:
+        paper = QColor(255, 220, 153);
+        ink = QColor(121, 65, 15);
+        break;
+    default:
+        paper = QColor(186, 219, 253);
+        ink = QColor(35, 77, 129);
+        break;
+    }
+    if (color == IconColor::Monochrome) {
+        ink = normalInk;
+        paper = lightInk ? QColor(62, 62, 62) : QColor(225, 225, 225);
+    } else if (color == IconColor::NickelRed) {
+        ink = QColor(192, 0, 0);
+        paper = QColor(255, 174, 174);
+    } else if (color == IconColor::NickelBlue) {
+        ink = QColor(0, 106, 172);
+        paper = QColor(154, 219, 255);
+    } else if (color == IconColor::Sage) {
+        ink = QColor(39, 101, 63);
+        paper = QColor(179, 221, 181);
+    } else if (color == IconColor::Sepia) {
+        ink = QColor(139, 75, 35);
+        paper = QColor(242, 201, 145);
+    } else if (color == IconColor::Default) {
+        ink = QColor(35, 86, 156);
+        paper = QColor(169, 208, 255);
+    }
+    if (color != IconColor::Monochrome) {
+        if (lightInk && style != IconStyle::Tiles)
+            ink = paper;
+        else if (style != IconStyle::Tiles && style != IconStyle::Rings
+                 && color == IconColor::Variety)
+            ink = ink.lighter(128);
+    }
+    return { paper, ink };
+}
+} // namespace
+
+QColor tabIconSwatch(ControlIcon icon, const QColor &normalInk, IconColor color)
+{
+    return iconPaintColors(IconStyle::Plain, icon, normalInk, color).ink;
+}
+
+QColor accentColor(const QWidget *widget, ControlIcon icon, const QColor &normalInk)
+{
+    return tabIconSwatch(icon, normalInk, tabIconColor(widget));
+}
+
+QColor paintIconBackground(QPainter &painter, IconStyle style, ControlIcon icon, const QRect &area,
+                           const QColor &normalInk, IconColor color)
+{
+    const auto colors = iconPaintColors(style, icon, normalInk, color);
+    if (style == IconStyle::Plain)
+        return colors.ink;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(colors.paper);
+    const int side = qMin(area.width(), area.height());
+    QRectF tile(0, 0, side, side);
+    tile.moveCenter(QRectF(area).center());
+    if (style == IconStyle::Rings || style == IconStyle::Keyline) {
+        const qreal stroke = qMax(1, side / 18);
+        painter.setPen(QPen(colors.ink, stroke));
+        painter.setBrush(Qt::NoBrush);
+        const auto frame = tile.adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
+        if (style == IconStyle::Rings)
+            painter.drawEllipse(frame);
+        else
+            painter.drawRoundedRect(frame, side * .16, side * .16);
+    } else if (style == IconStyle::SoftDisc) {
+        auto tint = colors.ink;
+        tint.setAlphaF(.18);
+        painter.setBrush(tint);
+        painter.drawEllipse(tile);
+    } else if (style == IconStyle::InsetBadge) {
+        painter.setBrush(colors.ink);
+        painter.drawRoundedRect(tile, side * .18, side * .18);
+    } else {
+        painter.drawRoundedRect(tile, side * .28, side * .28);
+    }
+    painter.restore();
+    if (style == IconStyle::InsetBadge)
+        return normalInk.lightness() > 128 ? Qt::black : Qt::white;
+    return colors.ink;
+}
+
+void paintStyledIcon(QPainter &painter, IconStyle style, ControlIcon icon, const QRect &area,
+                     const QColor &normalInk, IconColor color)
+{
+    const auto ink = paintIconBackground(painter, style, icon, area, normalInk, color);
+    const int side = qMin(area.width(), area.height());
+    const int pad = style == IconStyle::Plain ? 0
+            : style == IconStyle::Rings       ? side / 5
+            : style == IconStyle::Tiles       ? side / 9
+                                              : qRound(side * .135);
+    paintOpeningIcon(painter, icon, area.adjusted(pad, pad, -pad, -pad), ink);
+}
+
 QStringList bookmarkIconNames()
 {
     return { "map",      "compass",   "home",   "flag",     "heart",     "lightbulb", "people",
@@ -73,6 +290,10 @@ struct Geometry
     }
 };
 
+// The bold B of the Bold reading icon in a rounded square, drawn with
+// Phosphor's 16 unit line on its 256 unit canvas.
+QPainterPath boldSquare();
+
 Geometry geometry(ControlIcon icon, bool sideButtons)
 {
     Geometry result;
@@ -81,11 +302,29 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         path.moveTo(x1, y1);
         path.lineTo(x2, y2);
     };
-    if (icon >= ControlIcon::SearchChapter && icon <= ControlIcon::SearchAfter) {
+    if (icon == ControlIcon::BoldSquare) {
+        // Every paint makes its icon again, and the path operations would
+        // take milliseconds on a Kobo each time. The shape is made once.
+        static const QPainterPath shape = boldSquare();
+        result.canvas = 256;
+        result.filled = true;
+        path = shape;
+    } else if (icon >= ControlIcon::SearchChapter && icon <= ControlIcon::SearchAfter) {
         result.canvas = 256;
         result.filled = true;
         const char *names[] = { "book-open-text", "arrow-line-left", "arrow-line-right" };
         phosphorGeometry(QString::fromLatin1(names[int(icon) - int(ControlIcon::SearchChapter)]),
+                         path);
+    } else if (icon >= ControlIcon::ClockCountdown && icon <= ControlIcon::TextTSlash) {
+        static const char *const names[] = { "clock-countdown", "cpu",         "eye-closed",
+                                             "moon-stars",      "palette",     "percent",
+                                             "text-t",          "text-t-slash" };
+        static_assert(
+                sizeof(names) / sizeof(*names)
+                == size_t(int(ControlIcon::TextTSlash) - int(ControlIcon::ClockCountdown) + 1));
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(QString::fromLatin1(names[int(icon) - int(ControlIcon::ClockCountdown)]),
                          path);
     } else if (icon == ControlIcon::WidowsOrphans) {
         line(11, 18, 34, 18);
@@ -109,6 +348,30 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         dot.addEllipse(QPointF(49, 20), 3.5, 3.5);
         path = stroke.createStroke(path).united(dot);
         result.filled = true;
+    } else if (icon >= ControlIcon::Lotus && icon <= ControlIcon::Gauge) {
+        static const char *const names[] = { "flower-lotus", "text-b",   "arrow-clockwise",
+                                             "rows",         "hand-tap", "tree-view",
+                                             "gauge" };
+        static_assert(sizeof(names) / sizeof(*names)
+                      == size_t(int(ControlIcon::Gauge) - int(ControlIcon::Lotus) + 1));
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(QString::fromLatin1(names[int(icon) - int(ControlIcon::Lotus)]), path);
+        if (icon == ControlIcon::HardwareButtons) {
+            QTransform turn;
+            turn.translate(result.canvas, 0);
+            path = turn.rotate(90).map(path);
+        }
+    } else if (icon == ControlIcon::SearchOptions) {
+        result.stroke = 4;
+        const auto slider = [&](int x, int y) {
+            line(6, y, x - 6, y);
+            path.addEllipse(QPointF(x, y), 6, 6);
+            line(x + 6, y, 58, y);
+        };
+        slider(21, 12);
+        slider(43, 32);
+        slider(21, 52);
     } else if (icon == ControlIcon::FitImage) {
         line(22, 9, 9, 9);
         line(9, 9, 9, 22);
@@ -123,6 +386,18 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         result.canvas = 256;
         result.filled = true;
         phosphorGeometry(QStringLiteral("door-open"), path);
+    } else if (icon == ControlIcon::Ruler) {
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(QStringLiteral("ruler"), path);
+    } else if (icon == ControlIcon::LockOpen) {
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(QStringLiteral("lock"), path);
+        // Open the right side of the shackle without changing the lock body.
+        QPainterPath gap;
+        gap.addRect(QRectF(152, 56, 32, 24));
+        path = path.subtracted(gap);
     } else if (icon == ControlIcon::ZoomIn || icon == ControlIcon::ZoomOut) {
         result.canvas = 256;
         result.filled = true;
@@ -210,10 +485,22 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         path.cubicTo(159.1, 160.03, 161.58, 167.41, 166.53, 172.24);
         path.cubicTo(171.49, 177.08, 177.89, 179.5, 185.75, 179.5);
         path.closeSubpath();
+    } else if (icon == ControlIcon::Battery) {
+        result.stroke = 4;
+        path.addRoundedRect(QRectF(5, 17, 47, 30), 4, 4);
+        line(59, 27, 59, 37);
+        for (int x : { 14, 23, 32 })
+            line(x, 25, x, 39);
     } else if (icon == ControlIcon::DeviceRotate) {
         result.canvas = 256;
         result.filled = true;
         phosphorGeometry(QStringLiteral("device-rotate"), path);
+    } else if (icon == ControlIcon::Camera || icon == ControlIcon::Power) {
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(icon == ControlIcon::Camera ? QStringLiteral("camera")
+                                                     : QStringLiteral("power"),
+                         path);
     } else if (icon == ControlIcon::WordsAdd || icon == ControlIcon::WordsSaved) {
         result.canvas = 256;
         result.filled = true;
@@ -377,6 +664,103 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         path.lineTo(20, 7);
         line(14, 1, 20, 7);
         line(20, 7, 14, 13);
+    } else if (icon == ControlIcon::BluetoothOff) {
+        result.canvas = 256;
+        result.filled = true;
+        phosphorGeometry(QStringLiteral("bluetooth-slash"), path);
+    } else if (icon == ControlIcon::WikipediaSearch) {
+        // Wikimedia's Wikipedia W favicon, from Wikimedia Commons. Keep the original outline.
+        result.canvas = 128;
+        result.filled = true;
+        path.moveTo(120.85, 29.21);
+        path.cubicTo(120.85, 29.62, 120.72, 29.99, 120.47, 30.33);
+        path.cubicTo(120.21, 30.66, 119.94, 30.83, 119.63, 30.83);
+        path.cubicTo(117.14, 31.07, 115.09, 31.87, 113.51, 33.24);
+        path.cubicTo(111.92, 34.6, 110.29, 37.21, 108.6, 41.05);
+        path.lineTo(82.8, 99.19);
+        path.cubicTo(82.63, 99.73, 82.16, 100, 81.38, 100);
+        path.cubicTo(80.77, 100, 80.3, 99.73, 79.96, 99.19);
+        path.lineTo(65.49, 68.93);
+        path.lineTo(48.85, 99.19);
+        path.cubicTo(48.51, 99.73, 48.04, 100, 47.43, 100);
+        path.cubicTo(46.69, 100, 46.2, 99.73, 45.96, 99.19);
+        path.lineTo(20.61, 41.05);
+        path.cubicTo(19.03, 37.44, 17.36, 34.92, 15.6, 33.49);
+        path.cubicTo(13.85, 32.06, 11.4, 31.17, 8.27, 30.83);
+        path.cubicTo(8, 30.83, 7.74, 30.69, 7.51, 30.4);
+        path.cubicTo(7.27, 30.12, 7.15, 29.79, 7.15, 29.42);
+        path.cubicTo(7.15, 28.47, 7.42, 28, 7.96, 28);
+        path.cubicTo(10.22, 28, 12.58, 28.1, 15.05, 28.3);
+        path.cubicTo(17.34, 28.51, 19.5, 28.61, 21.52, 28.61);
+        path.cubicTo(23.58, 28.61, 26.01, 28.51, 28.81, 28.3);
+        path.cubicTo(31.74, 28.1, 34.34, 28, 36.6, 28);
+        path.cubicTo(37.14, 28, 37.41, 28.47, 37.41, 29.42);
+        path.cubicTo(37.41, 30.36, 37.24, 30.83, 36.91, 30.83);
+        path.cubicTo(34.65, 31, 32.87, 31.58, 31.57, 32.55);
+        path.cubicTo(30.27, 33.53, 29.62, 34.81, 29.62, 36.4);
+        path.cubicTo(29.62, 37.21, 29.89, 38.22, 30.43, 39.43);
+        path.lineTo(51.38, 86.74);
+        path.lineTo(63.27, 64.28);
+        path.lineTo(52.19, 41.05);
+        path.cubicTo(50.2, 36.91, 48.56, 34.23, 47.28, 33.03);
+        path.cubicTo(46, 31.84, 44.06, 31.1, 41.46, 30.83);
+        path.cubicTo(41.22, 30.83, 41, 30.69, 40.78, 30.4);
+        path.cubicTo(40.56, 30.12, 40.45, 29.79, 40.45, 29.42);
+        path.cubicTo(40.45, 28.47, 40.68, 28, 41.16, 28);
+        path.cubicTo(43.42, 28, 45.49, 28.1, 47.38, 28.3);
+        path.cubicTo(49.2, 28.51, 51.14, 28.61, 53.2, 28.61);
+        path.cubicTo(55.22, 28.61, 57.36, 28.51, 59.62, 28.3);
+        path.cubicTo(61.95, 28.1, 64.24, 28, 66.5, 28);
+        path.cubicTo(67.04, 28, 67.31, 28.47, 67.31, 29.42);
+        path.cubicTo(67.31, 30.36, 67.15, 30.83, 66.81, 30.83);
+        path.cubicTo(62.29, 31.14, 60.03, 32.42, 60.03, 34.68);
+        path.cubicTo(60.03, 35.69, 60.55, 37.26, 61.6, 39.38);
+        path.lineTo(68.93, 54.26);
+        path.lineTo(76.22, 40.65);
+        path.cubicTo(77.23, 38.73, 77.74, 37.11, 77.74, 35.79);
+        path.cubicTo(77.74, 32.69, 75.48, 31.04, 70.96, 30.83);
+        path.cubicTo(70.55, 30.83, 70.35, 30.36, 70.35, 29.42);
+        path.cubicTo(70.35, 29.08, 70.45, 28.76, 70.65, 28.46);
+        path.cubicTo(70.86, 28.15, 71.06, 28, 71.26, 28);
+        path.cubicTo(72.88, 28, 74.87, 28.1, 77.23, 28.3);
+        path.cubicTo(79.49, 28.51, 81.35, 28.61, 82.8, 28.61);
+        path.cubicTo(83.84, 28.61, 85.38, 28.52, 87.4, 28.35);
+        path.cubicTo(89.96, 28.12, 92.11, 28, 93.83, 28);
+        path.cubicTo(94.23, 28, 94.43, 28.4, 94.43, 29.21);
+        path.cubicTo(94.43, 30.29, 94.06, 30.83, 93.32, 30.83);
+        path.cubicTo(90.69, 31.1, 88.57, 31.83, 86.97, 33.01);
+        path.cubicTo(85.37, 34.19, 83.37, 36.87, 80.98, 41.05);
+        path.lineTo(71.26, 59.02);
+        path.lineTo(84.42, 85.83);
+        path.lineTo(103.85, 40.65);
+        path.cubicTo(104.52, 39, 104.86, 37.48, 104.86, 36.1);
+        path.cubicTo(104.86, 32.79, 102.6, 31.04, 98.08, 30.83);
+        path.cubicTo(97.67, 30.83, 97.47, 30.36, 97.47, 29.42);
+        path.cubicTo(97.47, 28.47, 97.77, 28, 98.38, 28);
+        path.cubicTo(100.03, 28, 101.99, 28.1, 104.25, 28.3);
+        path.cubicTo(106.34, 28.51, 108.1, 28.61, 109.51, 28.61);
+        path.cubicTo(111, 28.61, 112.72, 28.51, 114.67, 28.3);
+        path.cubicTo(116.7, 28.1, 118.52, 28, 120.14, 28);
+        path.cubicTo(120.61, 28, 120.85, 28.4, 120.85, 29.21);
+        path.closeSubpath();
+    } else if (icon == ControlIcon::ExpandPanel || icon == ControlIcon::CollapsePanel) {
+        result.canvas = 24;
+        result.stroke = 1.5;
+        const bool expand = icon == ControlIcon::ExpandPanel;
+        if (expand) {
+            line(4, 20, 20, 4);
+        } else {
+            line(20, 4, 14, 10);
+            line(4, 20, 10, 14);
+        }
+        const int tip = expand ? 20 : 14;
+        const int tail = expand ? 14 : 20;
+        path.moveTo(tail, 24 - tip);
+        path.lineTo(tip, 24 - tip);
+        path.lineTo(tip, 24 - tail);
+        path.moveTo(24 - tail, tip);
+        path.lineTo(24 - tip, tip);
+        path.lineTo(24 - tip, tail);
     } else if (icon == ControlIcon::ArrowDownRight) {
         result.canvas = 256;
         result.filled = true;
@@ -405,6 +789,35 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
         phosphorGeometry(icon == ControlIcon::FolderPlus ? QStringLiteral("folder-plus")
                                                          : QStringLiteral("folders"),
                          path);
+    } else if (icon == ControlIcon::Hourglass) {
+        line(12, 8, 52, 8);
+        line(12, 56, 52, 56);
+        path.moveTo(16, 8);
+        path.cubicTo(16, 24, 25, 27, 32, 32);
+        path.cubicTo(39, 37, 48, 40, 48, 56);
+        path.moveTo(48, 8);
+        path.cubicTo(48, 24, 39, 27, 32, 32);
+        path.cubicTo(25, 37, 16, 40, 16, 56);
+        line(24, 18, 40, 18);
+        line(25, 50, 39, 50);
+    } else if (icon == ControlIcon::BookStart || icon == ControlIcon::BookEnd) {
+        result.filled = true;
+        path.setFillRule(Qt::WindingFill);
+        path.addRect(10, 7, 4, 50);
+        if (icon == ControlIcon::BookStart) {
+            path.moveTo(13, 7);
+            path.lineTo(56, 20);
+            path.lineTo(13, 34);
+            path.closeSubpath();
+        } else {
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 4; ++column)
+                    if ((row + column) % 2 == 0)
+                        path.addRect(14 + column * 10, 8 + row * 9, 10, 9);
+            path.addRect(14, 7, 40, 2);
+            path.addRect(52, 7, 2, 28);
+            path.addRect(14, 33, 40, 2);
+        }
     } else if (icon == ControlIcon::SelectionStart || icon == ControlIcon::SelectionEnd) {
         const bool start = icon == ControlIcon::SelectionStart;
         const int caret = start ? 12 : 52;
@@ -573,6 +986,50 @@ Geometry geometry(ControlIcon icon, bool sideButtons)
     return result;
 }
 
+QPainterPath boldSquare()
+{
+    constexpr qreal line = 16, radius = 40;
+    const QRectF square(32, 32, 192, 192);
+    QPainterPath frame;
+    frame.addRoundedRect(square, radius, radius);
+    QPainterPath inside;
+    inside.addRoundedRect(square.adjusted(line, line, -line, -line), radius - line, radius - line);
+    // The Bold reading icon's B, without the o to its right: the subpaths
+    // that end before the o starts.
+    const auto bold = geometry(ControlIcon::Bold, false).path;
+    QPainterPath letter;
+    letter.setFillRule(Qt::WindingFill);
+    QPainterPath part;
+    const auto keep = [&] {
+        if (!part.isEmpty() && part.boundingRect().right() < 135) {
+            part.closeSubpath();
+            letter.addPath(part);
+        }
+        part = QPainterPath();
+    };
+    for (int i = 0; i < bold.elementCount(); ++i) {
+        const auto element = bold.elementAt(i);
+        if (element.isMoveTo()) {
+            keep();
+            part.moveTo(element.x, element.y);
+        } else if (element.isLineTo()) {
+            part.lineTo(element.x, element.y);
+        } else if (element.isCurveTo()) {
+            const auto second = bold.elementAt(i + 1), end = bold.elementAt(i + 2);
+            part.cubicTo(element.x, element.y, second.x, second.y, end.x, end.y);
+            i += 2;
+        }
+    }
+    keep();
+    const auto bounds = letter.boundingRect();
+    const qreal scale = 108 / bounds.height();
+    QTransform fit;
+    fit.translate(square.center().x(), square.center().y());
+    fit.scale(scale, scale);
+    fit.translate(-bounds.center().x(), -bounds.center().y());
+    return frame.subtracted(inside).united(fit.map(letter));
+}
+
 void paintGeometry(QPainter &painter, const Geometry &shape, ControlIcon glyph, const QRectF &rect,
                    QColor color, IconRendition rendition)
 {
@@ -719,6 +1176,8 @@ private:
     void render(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state)
     {
         painter->save();
+        // Kobalt paints a disabled icon solid with paintTintedIcon(); the
+        // engine has no theme. This fade is for Qt's own disabled painting.
         if (mode == QIcon::Disabled)
             painter->setOpacity(painter->opacity() * .4);
         paintGeometry(*painter, shape, glyph, rect, state == QIcon::On ? active : color, rendition);
@@ -732,6 +1191,96 @@ private:
     Geometry shape;
 };
 } // namespace
+
+namespace {
+struct TintedIconKey
+{
+    qint64 icon;
+    int width;
+    int height;
+    QRgb color;
+    int density;
+    quint8 state;
+
+    bool operator==(const TintedIconKey &other) const
+    {
+        return icon == other.icon && width == other.width && height == other.height
+                && color == other.color && density == other.density && state == other.state;
+    }
+};
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+size_t qHash(const TintedIconKey &key, size_t seed = 0) noexcept
+#else
+uint qHash(const TintedIconKey &key, uint seed = 0) noexcept
+#endif
+{
+    seed = ::qHash(key.icon, seed);
+    seed = ::qHash(key.width, seed) ^ (seed << 1);
+    seed = ::qHash(key.height, seed) ^ (seed << 1);
+    seed = ::qHash(key.color, seed) ^ (seed << 1);
+    seed = ::qHash(key.density, seed) ^ (seed << 1);
+    return ::qHash(key.state, seed) ^ (seed << 1);
+}
+
+QImage tintedImage(const QIcon &icon, const QSize &pixels, const QColor &color, QIcon::State state)
+{
+    // Tinted icons are painted on every button and list row repaint; cache them
+    // by icon identity, pixel size, color, density and state so vector paths are
+    // not rasterized again on unchanged controls.
+    static QCache<TintedIconKey, QImage> cache(1024 * 1024);
+    const TintedIconKey key{ icon.cacheKey(), pixels.width(), pixels.height(),
+                             color.rgba(),    density(),      quint8(state) };
+    if (const auto *cached = cache.object(key))
+        return *cached;
+
+    QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter tint(&image);
+    icon.paint(&tint, image.rect(), Qt::AlignCenter, QIcon::Normal, state);
+    tint.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    tint.fillRect(image.rect(), color);
+    tint.end();
+    const qint64 bytes = qint64(image.bytesPerLine()) * image.height();
+    if (bytes > 0 && bytes <= cache.maxCost())
+        cache.insert(key, new QImage(image), int(bytes));
+    return image;
+}
+} // namespace
+
+void paintTintedIcon(QPainter &painter, const QIcon &icon, const QRect &rect, const QColor &color,
+                     QIcon::State state)
+{
+    if (icon.isNull() || rect.isEmpty())
+        return;
+    // Render at the device's scale, so a scaled preview stays sharp.
+    const auto transform = painter.deviceTransform();
+    const qreal scale =
+            transform.type() <= QTransform::TxScale ? qMax<qreal>(1, transform.m11()) : 1;
+    const QSize pixels(qRound(rect.width() * scale), qRound(rect.height() * scale));
+    const auto image = tintedImage(icon, pixels, color, state);
+    if (pixels == rect.size() && transform.type() <= QTransform::TxTranslate) {
+        painter.drawImage(rect.topLeft(), image);
+        return;
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(QRectF(rect), image);
+    painter.restore();
+}
+
+QIcon tintedIcon(const QIcon &icon, const QSize &size, const QColor &color)
+{
+    QIcon result;
+    if (icon.isNull() || size.isEmpty())
+        return result;
+    for (const auto state : { QIcon::Off, QIcon::On }) {
+        const auto pixmap = QPixmap::fromImage(tintedImage(icon, size, color, state));
+        for (const auto mode : { QIcon::Normal, QIcon::Disabled, QIcon::Active, QIcon::Selected })
+            result.addPixmap(pixmap, mode, state);
+    }
+    return result;
+}
 
 void paintOpeningIcon(QPainter &painter, ControlIcon icon, const QRectF &bounds, QColor color)
 {
@@ -765,12 +1314,21 @@ QIcon controlIcon(ControlIcon icon, QColor color, bool sideButtons)
             && icon != ControlIcon::BookmarkRemove && icon != ControlIcon::ExportAction
             && icon != ControlIcon::FitImage && icon != ControlIcon::Door
             && icon != ControlIcon::PreviousChapter && icon != ControlIcon::NextChapter
+            && icon != ControlIcon::BookStart && icon != ControlIcon::BookEnd
+            && icon != ControlIcon::Hourglass && icon != ControlIcon::Ruler
             && icon != ControlIcon::Sync && icon != ControlIcon::Sort
             && icon != ControlIcon::ArrowDownRight && icon != ControlIcon::EditHighlight
             && icon != ControlIcon::Bold && icon != ControlIcon::WordsAdd
             && icon != ControlIcon::WordsSaved && icon != ControlIcon::DeviceRotate
             && icon != ControlIcon::ZoomIn && icon != ControlIcon::ZoomOut
+            && icon != ControlIcon::LockOpen && icon != ControlIcon::Camera
+            && icon != ControlIcon::Power && icon != ControlIcon::Battery
+            && icon != ControlIcon::ExpandPanel && icon != ControlIcon::CollapsePanel
+            && icon != ControlIcon::WikipediaSearch && icon != ControlIcon::BoldSquare
+            && icon != ControlIcon::SearchOptions
+            && (icon < ControlIcon::Lotus || icon > ControlIcon::Gauge)
             && (icon < ControlIcon::SearchChapter || icon > ControlIcon::SearchAfter)
+            && (icon < ControlIcon::ClockCountdown || icon > ControlIcon::TextTSlash)
             && (icon < ControlIcon::Rows || icon > ControlIcon::Export)
             && (icon < ControlIcon::KeyboardShift || icon > ControlIcon::KeyboardReturn)
             && (icon < ControlIcon::SpreadHorizontal || icon > ControlIcon::Diamond)))
@@ -778,36 +1336,10 @@ QIcon controlIcon(ControlIcon icon, QColor color, bool sideButtons)
     return QIcon(new VectorIconEngine(icon, color, sideButtons));
 }
 
-void Button::setIconConfiguration(ButtonIcon configuration)
+QIcon configuredButtonIcon(const ButtonIcon &configuration, QColor ink, QColor paper)
 {
-    if (!hasConfiguredIcon || !(configuredIcon == configuration)) {
-        configuredIcon = configuration;
-        hasConfiguredIcon = true;
-        hasIconTheme = false;
-    }
-    refreshIcon();
-}
-
-void Button::clearIconConfiguration()
-{
-    hasConfiguredIcon = hasIconTheme = false;
-    setIcon({});
-}
-
-void Button::refreshIcon()
-{
-    if (!hasConfiguredIcon)
-        return;
-    const bool dark = darkTheme(this);
-    if (hasIconTheme && iconDark == dark)
-        return;
-    const auto &configuration = configuredIcon;
-    const auto &colors = themeColors(dark);
-    setIcon(QIcon(new VectorIconEngine(configuration.glyph, colors.ink,
-                                       configuration.rotationSideButtons, configuration.rendition,
-                                       colors.paper)));
-    iconDark = dark;
-    hasIconTheme = true;
+    return QIcon(new VectorIconEngine(configuration.glyph, ink, configuration.rotationSideButtons,
+                                      configuration.rendition, paper));
 }
 
 void buttonIcon(QPushButton *button, ControlIcon icon)

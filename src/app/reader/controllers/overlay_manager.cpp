@@ -1,0 +1,115 @@
+#include "overlay_manager.h"
+#include "ui/dialogs/modal_overlay.h"
+#include <QWidget>
+#include <algorithm>
+
+namespace kobalt::reader {
+
+bool OverlayManager::popupVisible() const
+{
+    for (const auto &entry : widgets().entries)
+        if (entry.popup() && entry.widget->isVisible())
+            return true;
+    return false;
+}
+
+bool OverlayManager::inVisiblePopup(const QWidget *target) const
+{
+    for (const auto &entry : widgets().entries) {
+        auto *widget = entry.widget;
+        if (entry.popup() && widget->isVisible()
+            && (widget == target || widget->isAncestorOf(target)))
+            return true;
+    }
+    return false;
+}
+
+bool OverlayManager::inputBarrier() const
+{
+    for (const auto &entry : widgets().entries) {
+        if (!entry.popup())
+            continue;
+        auto *overlay = dynamic_cast<ui::ModalOverlay *>(entry.widget);
+        if (overlay && overlay->isVisible() && overlay->inputBarrier())
+            return true;
+    }
+    return false;
+}
+
+bool OverlayManager::blocksRebuild(const QWidget &window) const
+{
+    const QWidget *busy = nullptr;
+    for (const auto &entry : widgets().entries) {
+        switch (entry.role) {
+        case Role::BookPrompt:
+            // These dialogs keep book state even while hidden.
+            return true;
+        case Role::BusyNotice:
+            busy = entry.widget;
+            break;
+        case Role::PassiveNotice:
+        case Role::Control:
+            break;
+        case Role::Panel:
+        case Role::Popup:
+            if (entry.widget->isVisible())
+                return true;
+            break;
+        }
+    }
+    // Include dialogs without a slot. The busy notice is a passive modal.
+    for (const auto *child : window.findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
+        if (child != busy && child->isVisible() && dynamic_cast<const ui::ModalOverlay *>(child))
+            return true;
+    return false;
+}
+
+void OverlayManager::raisePopups(const QObject *raisedChild)
+{
+    if (raising)
+        return;
+    const auto inventory = widgets();
+    if (raisedChild) {
+        for (const auto &entry : inventory.entries)
+            if (entry.popup() && entry.widget == raisedChild)
+                return;
+    }
+    raising = true;
+    for (const auto &entry : inventory.entries)
+        if (entry.popup() && entry.widget->isVisible())
+            entry.widget->raise();
+    raising = false;
+}
+
+OverlayManager::Teardown::Teardown(Inventory inventory)
+{
+    std::stable_sort(inventory.entries.begin(), inventory.entries.end(),
+                     [](const Entry &a, const Entry &b) { return a.removal < b.removal; });
+    for (const auto &entry : inventory.entries)
+        if (entry.removal != Removal::Retained)
+            widgets.append(entry.widget);
+}
+
+void OverlayManager::Teardown::hideAndDisconnect(QObject *receiver)
+{
+    for (const auto &widget : widgets)
+        if (widget)
+            widget->hide();
+    // Deleting a widget may emit signals, for example a stack's page change.
+    for (const auto &widget : widgets) {
+        if (!widget)
+            continue;
+        QObject::disconnect(widget, nullptr, receiver, nullptr);
+        for (auto *child : widget->findChildren<QObject *>())
+            QObject::disconnect(child, nullptr, receiver, nullptr);
+    }
+}
+
+void OverlayManager::Teardown::destroy()
+{
+    // A parent may already have deleted another widget in this list.
+    for (const auto &widget : widgets)
+        delete widget.data();
+}
+
+} // namespace kobalt::reader

@@ -1,10 +1,34 @@
 #include "nickel.h"
-#include "platforms/kobo/common/native_light.h"
-#include "platforms/kobo/common/native_ui.h"
-#include "platform/api/kobo_refresh.h"
+#include "ui/style/widget_theme.h"
+#include "dictionary.h"
+#include "app/about/about_page.h"
+#include "app/about/update_settings_modal.h"
+#include <QCheckBox>
+#include <QPushButton>
+#include "hosts/kobo/common/native_light.h"
+#include "hosts/kobo/common/native_ui.h"
+#include "hosts/kobo/common/browser_handoff.h"
+#include "hosts/kobo/common/reader_host_services.h"
+#include "platform/api/display_refresh.h"
+#include "platform/api/reader_refresh.h"
+#include "hosts/kobo/display/page_animation.h"
+#include "hosts/kobo/display/refresh_overrides.h"
+#include "hosts/kobo/display/reader_screen.h"
+#include "hosts/kobo/display/sleep_refresh.h"
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+#  include "hosts/kobo/nickel-qt5/browser_layout.h"
+#  include "hosts/kobo/nickel-qt5/refresh.h"
+#else
+#  include "hosts/kobo/nickel-qt6/refresh.h"
+#endif
 #include <QApplication>
+#include <QBackingStore>
+#include <QDialog>
+#include <QPainter>
 #include <QWidget>
 #include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
 
 extern "C" void nh_log(const char *, ...) { }
 
@@ -14,34 +38,654 @@ extern "C" void *nh_dlhook(void *, const char *, void *)
     return nullptr;
 }
 
-// Checks native cover lookup, sleep capability and local partial cover refresh flags.
+// These stand-ins put the exported level method in a firmware-specific slot.
+struct HardwareInterface
+{
+    void **vtable = nullptr;
+    int percent = 0, state = 0;
+    bool isCharging();
+};
+
+bool HardwareInterface::isCharging()
+{
+    return state != 0;
+}
+
+struct MTK : HardwareInterface
+{
+    int getBatteryLevel() const;
+    int chargingState();
+};
+
+int MTK::getBatteryLevel() const
+{
+    return percent;
+}
+
+int MTK::chargingState()
+{
+    return state;
+}
+
+struct iMX508 : HardwareInterface
+{
+    int getBatteryLevel() const; // This model exercises the missing chargingState fallback.
+};
+
+int iMX508::getBatteryLevel() const
+{
+    return percent;
+}
+
+static HardwareInterface *currentHardware;
+
+struct HardwareFactory
+{
+    static HardwareInterface *sharedInstance();
+};
+
+HardwareInterface *HardwareFactory::sharedInstance()
+{
+    return currentHardware;
+}
+
+static int batteryLookups;
+extern "C" void *__real_dlsym(void *, const char *);
+
+extern "C" void *__wrap_dlsym(void *handle, const char *name)
+{
+    if (std::strstr(name, "getBatteryLevel") || std::strstr(name, "chargingState"))
+        ++batteryLookups;
+    return __real_dlsym(handle, name);
+}
+
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+// Exercise the browser references with synthetic Thumb calls and no Nickel code.
+static void checkBrowserLayout()
+{
+    auto signature = kobalt::nickel_qt5::browserConstructor();
+    alignas(4) unsigned char image[128]{};
+    const auto start = reinterpret_cast<uintptr_t>(image);
+    nfx::ModuleMemory memory;
+    memory.ranges.push_back({ start, start + sizeof(image), nfx::Read | nfx::Execute });
+    memory.got = start + 80;
+    auto put = [&](size_t offset, uint32_t word) {
+        std::memcpy(image + offset, &word, sizeof(word));
+    };
+    // Keep the real reference positions and names. Hash a synthetic field store
+    // with blank references so this fixture can move each target independently.
+    put(38, 0x7308); // strb r0, [r1, #12]
+    const QByteArray body(reinterpret_cast<const char *>(image), 68);
+    const auto digest = QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex();
+    signature.sha256 = digest.constData();
+    auto matches = [&](unsigned shift) {
+        const auto resolve = [&](const char *name) -> uintptr_t {
+            if (!std::strcmp(name, "_ZN7QObjectC2EPS_"))
+                return start + 13 + shift;
+            if (!std::strcmp(name, "_ZN4QUrlC1Ev"))
+                return start + 31 + shift;
+            if (!std::strcmp(name, "_ZN7QObjectD2Ev"))
+                return start + 51 + shift;
+            if (!std::strcmp(name, "__cxa_end_cleanup"))
+                return start + 55 + shift;
+            if (!std::strcmp(name, "_ZTV22BrowserWorkflowManager"))
+                return start + 112;
+            if (!std::strcmp(name, "_ZN10QArrayData11shared_nullE"))
+                return start + 116;
+            return 0;
+        };
+        return nfx::matchesCode(memory, start, signature, resolve);
+    };
+    for (unsigned shift : { 0u, 8u }) {
+        for (auto offset : { 8, 26, 46, 50 })
+            put(offset, 0xf800f000u + (shift << 15)); // Thumb BL to PC + shift
+        put(56, 80 - 18);
+        put(60, shift);
+        put(64, shift + 4);
+        put(80 + shift, start + 112);
+        put(84 + shift, start + 116);
+        require(matches(shift), "Relinking the browser changed its detected layout");
+    }
+    require(!matches(0), "Browser accepted a different callee");
+    put(38, 0x7348); // strb r0, [r1, #13]
+    require(!matches(8), "Browser ignored a changed field offset");
+    put(38, 0x7308);
+    // The earlier pair of slots still resolves both symbols with this wrong base.
+    put(56, 72 - 18);
+    require(!matches(8), "Browser accepted the wrong global offset table");
+    put(56, 80 - 18);
+    put(88, start + 116);
+    require(!matches(8), "Browser accepted the wrong vtable");
+    require(!kobalt::nativeReaderBrowserAvailable(), "Pewter has no browser manager");
+}
+#endif
+
+static void checkBattery()
+{
+    auto check = [](int percent, bool charging, bool full) {
+        const auto status = kobalt::nativeReaderBattery();
+        require(status.percent == percent && status.charging == charging
+                        && status.fullyCharged == full,
+                "native battery must read the current device and charge state");
+    };
+    check(-1, false, false);
+    MTK mtk;
+    iMX508 imx;
+    void *mtkTable[0xa0 / sizeof(void *) + 1]{}, *imxTable[0xa0 / sizeof(void *) + 1]{};
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const int mtkSlot = 0x84, imxSlot = 0x90;
+#else
+    const int mtkSlot = 0x9c, imxSlot = 0xa0;
+#endif
+    auto setLevel = [](void **table, int offset, const char *name) {
+        table[offset / sizeof(void *)] = __real_dlsym(RTLD_DEFAULT, name);
+        require(table[offset / sizeof(void *)], "Pewter battery implementation must be exported");
+    };
+    setLevel(mtkTable, mtkSlot, "_ZNK3MTK15getBatteryLevelEv");
+    setLevel(imxTable, imxSlot, "_ZNK6iMX50815getBatteryLevelEv");
+    mtk.vtable = mtkTable;
+    currentHardware = &mtk;
+    mtk.percent = 34;
+    check(34, false, false);
+    const auto firstLookups = batteryLookups;
+    require(firstLookups > 0, "first battery reading must look up a hardware implementation");
+    mtk.percent = 100;
+    mtk.state = 2;
+    check(100, true, true);
+    currentHardware = &imx;
+    imx.vtable = imxTable;
+    imx.percent = 86;
+    imx.state = 1;
+    check(86, true, false);
+    imx.percent = 101;
+    check(-1, true, false);
+    imxTable[imxSlot / sizeof(void *)] =
+            __real_dlsym(RTLD_DEFAULT, "_ZN17HardwareInterface10isChargingEv");
+    check(-1, false, false);
+    currentHardware = nullptr;
+    check(-1, false, false);
+    require(batteryLookups == firstLookups,
+            "repeated battery readings resolved hardware symbols again");
+}
+
+namespace {
+using namespace kobalt::platform;
+QRegion submitted;
+quint64 submittedFlags;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool lookupDuringFlush = true;
+#endif
+
+template <typename Flags>
+void captureSingleFlush(QBackingStore *, const QRegion &region, QWindow *, const QPoint &,
+                        const Flags &flags)
+{
+    require(flags.size() == 1, "Expected one native update policy");
+    submitted = region;
+    submittedFlags = flags.first().second;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    if (lookupDuringFlush)
+        lookupReaderRefreshFlags(nullptr, submittedFlags, region.boundingRect());
+#endif
+}
+
+void checkSleepRefresh()
+{
+    QWidget home, unrelated;
+    unrelated.show();
+    home.resize(300, 400);
+    QWidget frame(&home);
+    frame.setGeometry(home.rect());
+    home.show();
+    QApplication::processEvents();
+    QBackingStore native(home.windowHandle()), other(unrelated.windowHandle());
+    native.resize(home.size());
+    other.resize(unrelated.size());
+    nativeFlush = captureSingleFlush<FlushFlags>;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    nativeFlush32 = captureSingleFlush<FlushFlags32>;
+    const int firstAttribute = 128;
+    const int abis = 2;
+#else
+    // The compositor finds Nickel's old partial policy even when flush carries
+    // different flags. The matching lookup must retain the requested cleanup.
+    nativeRefreshFlags = [](void *, quint64 &flags, const QRect &) { flags = 4; };
+    const int firstAttribute = Qt::WA_KoboEpdFlagsStart;
+    const int abis = 1;
+#endif
+    const quint64 clean = (quint64(1) << (Qt::WA_KoboEpdWfModeGC16 - firstAttribute))
+            | (quint64(1) << (Qt::WA_KoboEpdUpdateModeFull - firstAttribute));
+    const auto rotated = sleepFrameTransform(home.size().transposed(), home.size(), 90);
+    const QRect status = rotated.mapRect(QRect(180, 260, 24, 12));
+    require(status == QRect(28, 180, 12, 24), "Charging damage missed the rotated battery");
+    SleepRefresh request;
+    for (int abi = 0; abi < abis; ++abi) {
+        auto send = [&](QBackingStore &store) {
+            submitted = {};
+            submittedFlags = 0;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+            if (abi == 1)
+                flushReader32(&store, status, store.window(), {}, { { status, 4 } });
+            else
+#endif
+                flushReader(&store, status, store.window(), {}, { { status, 4 } });
+        };
+        request.begin(true);
+        send(native);
+        require(submittedFlags == 4, "Unpainted sleep frame consumed the flash");
+        request.painted(&frame);
+        send(other);
+        require(submittedFlags == 4, "Unrelated window consumed the sleep flash");
+        send(native);
+        require(submittedFlags == clean && submitted == QRegion(home.rect()),
+                "First power-frame flush did not clear the whole screen with full GC16");
+        request.painted(&frame);
+        send(native);
+        require(submittedFlags == 4 && submitted == QRegion(status),
+                "Status update repeated the sleep flash");
+        request.begin(false);
+        request.painted(&frame);
+        send(native);
+        require(submittedFlags == 4, "Clean text requested a flash");
+        request.begin(true);
+        request.painted(&frame);
+        request.reset();
+        send(native);
+        require(submittedFlags == 4, "Wake left a pending sleep flash");
+    }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    lookupDuringFlush = false;
+    request.begin(true);
+    request.painted(&frame);
+    flushReader(&native, status, native.window(), {}, { { status, 4 } });
+    require(submitted == QRegion(home.rect()) && submittedFlags == clean,
+            "Deferred MTK lookup had no full-frame submission");
+    flushReader(&native, status, native.window(), {}, { { status, 4 } });
+    require(submitted == QRegion(status) && submittedFlags == 4,
+            "Second backing-store flush resubmitted the full screen");
+    quint64 flags = 0;
+    lookupReaderRefreshFlags(nullptr, flags, home.rect());
+    require(flags == clean, "Delayed MTK lookup replaced GC16 with Nickel's stale policy");
+    lookupReaderRefreshFlags(nullptr, flags, home.rect());
+    require(flags == 4, "Delayed MTK lookup repeated the cleanup");
+    request.begin(true);
+    request.painted(&frame);
+    lookupReaderRefreshFlags(nullptr, flags, status);
+    require(flags == 4, "An unrelated compositor rectangle consumed the sleep flash");
+    lookupReaderRefreshFlags(nullptr, flags, home.rect());
+    require(flags == clean, "Direct native composition missed the sleep flash without a reader");
+    lookupReaderRefreshFlags(nullptr, flags, home.rect());
+    require(flags == 4, "Direct native composition repeated the sleep flash");
+
+    struct Reader final : QWidget, kobalt::RefreshDriverOverride
+    {
+    } reader;
+
+    reader.driver = "hwtcon";
+    setReaderRefreshWindow(&reader);
+    const auto product = qgetenv("PRODUCT");
+    qputenv("PRODUCT", "spaBW");
+    const auto dither = quint64(1) << 21;
+    QImage canvas(16, 16, QImage::Format_RGB32);
+    QPainter painter(&canvas);
+    auto send = [&](QBackingStore &store, const QRect &area) {
+        flushReader(&store, area, store.window(), {}, { { area, 4 } });
+    };
+    for (bool delayed : { false, true }) {
+        lookupDuringFlush = !delayed;
+        for (bool cleanup : { false, true }) {
+            request.begin(cleanup);
+            prepareImagePaint(&frame, painter, ImageSurface::SleepFrame);
+            request.painted(&frame);
+            send(other, unrelated.rect());
+            require(submittedFlags == 4, "Sleep image changed another window");
+            send(native, home.rect());
+            const auto expected = (cleanup ? clean : 4) | dither;
+            require(submittedFlags == expected, "Qt6 cover lost dithering or changed waveform");
+            if (delayed) {
+                lookupReaderRefreshFlags(nullptr, flags, status);
+                require(flags == 4, "Status consumed the deferred dither request");
+                lookupReaderRefreshFlags(nullptr, flags, home.rect());
+                require(flags == expected, "Deferred Qt6 lookup lost cover policy");
+            }
+            lookupReaderRefreshFlags(nullptr, flags, home.rect());
+            require(flags == 4, "Cover policy leaked to another lookup");
+            send(native, status);
+            require(submittedFlags == 4, "Status repeated the cover policy");
+        }
+    }
+    request.begin(true);
+    prepareImagePaint(&frame, painter, ImageSurface::SleepFrame);
+    request.painted(&frame);
+    lookupReaderRefreshFlags(nullptr, flags, home.rect());
+    require(flags == (clean | dither), "Direct composition lost cover policy");
+    send(native, home.rect());
+    require(submittedFlags == 4, "Direct composition left a pending cover");
+    setReaderRefreshWindow(nullptr);
+    qputenv("PRODUCT", product);
+    nativeRefreshFlags = nullptr;
+#else
+    nativeFlush32 = nullptr;
+#endif
+    nativeFlush = nullptr;
+}
+
+// The same reading and cleanup requests reach both MTK adapters with their native flags.
+void checkReaderRefresh()
+{
+    QWidget stock;
+    stock.resize(300, 400);
+    stock.show();
+
+    struct ReaderDialog final : QDialog, kobalt::RefreshDriverOverride
+    {
+    } reader;
+
+    reader.setModal(true);
+    reader.resize(stock.size());
+    reader.driver = "hwtcon";
+    QWidget page(&reader);
+    page.setGeometry(reader.rect());
+    reader.show();
+    QApplication::processEvents();
+    QBackingStore store(reader.windowHandle()), stockStore(stock.windowHandle());
+    store.resize(reader.size());
+    stockStore.resize(stock.size());
+    setReaderRefreshWindow(&reader);
+    kobalt::nextAnimationIoctl = [](int, unsigned long, void *) { return 0; };
+    nativeFlush = captureSingleFlush<FlushFlags>;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const quint64 full = quint64(1) << 3, partial = quint64(1) << 2;
+    const quint64 image = quint64(1) << 37, text = quint64(1) << 38;
+    const quint64 darkFlag = quint64(1) << 36, screenFlush = 1;
+#else
+    const auto bit = [](Qt::WidgetAttribute attribute) {
+        return quint64(1) << (attribute - Qt::WA_KoboEpdFlagsStart);
+    };
+    const auto full = bit(Qt::WA_KoboEpdUpdateModeFull);
+    const auto partial = bit(Qt::WA_KoboEpdUpdateModePartial);
+    const auto image = bit(Qt::WA_KoboEpdWfModeAutoImage);
+    const auto text = bit(Qt::WA_KoboEpdWfModeAutoText);
+    const auto darkFlag = bit(Qt::WA_KoboEpdFlagDarkMode);
+    const auto screenFlush = bit(Qt::WA_KoboEpdScreenFlush);
+    const auto product = qgetenv("PRODUCT");
+    const auto platform = qgetenv("PLATFORM");
+    QImage canvas(16, 16, QImage::Format_RGB32);
+    QPainter painter(&canvas);
+    const auto preview = [&](const char *model, const char *board, const char *driver,
+                             bool ordered) {
+        qputenv("PRODUCT", model);
+        qputenv("PLATFORM", board);
+        reader.driver = driver;
+        const auto first = QRect(0, 0, 300, 200);
+        const auto last = QRect(0, 200, 300, 200);
+        const auto paint = [&] {
+            flushReader(&store, reader.rect(), store.window(), {},
+                        { { first, text | full }, { last, text | full } });
+            return submittedFlags;
+        };
+        const auto ordinary = paint();
+        prepareImagePaint(&page, painter, ImageSurface::Preview);
+        require(paint() == (ordinary | (ordered ? quint64(1) << 21 : 0)),
+                "Qt6 merged preview changed waveform or used the wrong dithering policy");
+        require(paint() == ordinary, "Qt6 preview changed the next paint");
+        prepareImagePaint(&page, painter, ImageSurface::ViewerGesture);
+        require(paint() == (ordinary | (ordered ? quint64(1) << 21 : 0)),
+                "Qt6 panning changed the hardware dithering policy");
+    };
+    preview("io", "mx6sll-ntx", "mxc_epdc_fb", true);
+    preview("luna", "mx6ull-ntx", "mxc_epdc_fb", false);
+    preview("monzaKobo", "mt8113t-ntx", "hwtcon", false);
+    preview("spaKoboColour", "mt8113t-ntx", "hwtcon", false);
+    preview("spaKoboBW", "mt8113t-ntx", "hwtcon", true);
+    qputenv("PRODUCT", product);
+    qputenv("PLATFORM", platform);
+#endif
+    const QRect damage(10, 20, 50, 60);
+    for (bool dark : { false, true }) {
+        kobalt::ui::WidgetTheme::setDark(&reader, dark);
+        const auto theme = dark ? darkFlag : 0;
+        const auto ordinary = text | full | theme;
+        const auto cleanup = image | full | theme;
+        auto send = [&](QBackingStore &backing, quint64 flags) {
+            submitted = {};
+            submittedFlags = 0;
+            flushReader(&backing, damage, backing.window(), {}, { { damage, flags } });
+        };
+        if (dark) {
+            send(store, ordinary);
+            require(submitted == QRegion(reader.rect()) && submittedFlags == cleanup,
+                    "Entering dark mode did not clean the entire reader");
+        }
+        requestReadingRefresh(&page,
+                              { RefreshIntent::ReadingText, {}, PageTurnRefresh::Standard, 0 });
+        send(store, ordinary);
+        require(submitted == QRegion(damage) && submittedFlags == (text | partial | theme),
+                "Ordinary text turn changed its damage or partial reading waveform");
+
+        requestReadingRefresh(&page,
+                              { RefreshIntent::ReadingText, {}, PageTurnRefresh::Strong, 1 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == (ordinary | screenFlush),
+                "Strong text turn did not use full mode and the reading waveform over the screen");
+
+        const PageRefreshContent illustration{ QRegion(damage), QRegion(damage), false };
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Standard, 0 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == (ordinary | screenFlush),
+                "Illustrated turn changed its full-mode reading waveform");
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        qputenv("PRODUCT", "spaBW");
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Standard, 0 });
+        prepareImagePaint(&page, painter, ImageSurface::Illustration);
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect())
+                        && submittedFlags == (ordinary | screenFlush | (quint64(1) << 21)),
+                "Qt6 illustration lost ordered dithering or changed the reading waveform");
+        // Turning away still needs the old image area repaired.
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Standard, 0 });
+        send(store, ordinary);
+        require(submittedFlags == (ordinary | screenFlush), "Illustration changed incoming text");
+        qputenv("PRODUCT", product);
+#endif
+        requestScreenCleanup(&reader);
+        send(stockStore, partial);
+        require(submitted == QRegion(damage) && submittedFlags == partial,
+                "Reader cleanup affected an unrelated Nickel flush");
+        requestReadingRefresh(
+                &page, { RefreshIntent::ReadingPage, illustration, PageTurnRefresh::Strong, 1 });
+        send(store, ordinary);
+        require(submitted == QRegion(reader.rect()) && submittedFlags == cleanup,
+                "Explicit cleanup lost its waveform or did not replace the illustrated turn");
+        send(store, ordinary);
+        require(submitted == QRegion(damage) && submittedFlags == ordinary,
+                "Explicit cleanup or turn intent repeated on a later flush");
+    }
+    reader.hide();
+
+    struct EmbeddedReader final : QWidget, kobalt::RefreshDriverOverride
+    {
+        using QWidget::QWidget;
+    };
+
+    EmbeddedReader embedded(&stock);
+    embedded.setGeometry(stock.rect());
+    embedded.driver = "hwtcon";
+    embedded.show();
+    QDialog opening(&stock);
+    opening.setModal(true);
+    opening.show();
+    QApplication::processEvents();
+    setReaderRefreshWindow(&embedded);
+    requestScreenCleanup(&embedded);
+    const auto paint = [&] {
+        flushReader(&stockStore, damage, stockStore.window(), {}, { { damage, text | partial } });
+    };
+    paint();
+    require(screenCleanupPending(&embedded), "A modal dialog consumed the reader cleanup");
+    revealReader(&opening, &embedded);
+    paint();
+    require(!screenCleanupPending(&embedded) && submitted == QRegion(embedded.rect())
+                    && submittedFlags == (image | full),
+            "The first page did not consume the cleanup under the opening dialog");
+    opening.hide();
+    paint();
+    require(submitted == QRegion(damage) && submittedFlags == (text | partial),
+            "A footer update repeated the book-open cleanup");
+    kobalt::nextAnimationIoctl = nullptr;
+    setReaderRefreshWindow(nullptr);
+    nativeFlush = nullptr;
+}
+} // namespace
+
+static void checkUpdateChannels()
+{
+    using namespace kobalt;
+    UpdateChannel saved = UpdateChannel::Beta;
+    UpdateOffer pending;
+    UpdateChannel checked = saved;
+    const CheckForUpdate check = [&](UpdateChannel channel, UpdateCheckMode mode,
+                                     UpdateOffer offer) {
+        require(mode == UpdateCheckMode::Manual, "the check button requests an interactive check");
+        checked = channel;
+        pending = std::move(offer);
+    };
+    bool automatic = false;
+    const UpdateChannelPreference preference{ [&] { return saved; },
+                                              [&](UpdateChannel value) { saved = value; },
+                                              [&] { return automatic; },
+                                              [&](bool value) { automatic = value; } };
+    AboutPage withoutUpdater;
+    require(!withoutUpdater.findChild<QWidget *>("manageUpdates")
+                    && !withoutUpdater.findChild<QPushButton *>("checkForUpdate"),
+            "About hides both controls when the updater is unavailable");
+    QWidget host;
+    host.resize(1024, 1100);
+    host.show();
+    UpdateSettingsModal *sheet = nullptr;
+    AboutPage about(&host, [&] {
+        sheet = new UpdateSettingsModal(&host, check, preference);
+        sheet->dismissed = [&] { sheet->hide(); };
+        sheet->show();
+    });
+    auto *manage = about.findChild<QPushButton *>("manageUpdates");
+    require(manage && !about.findChild<QWidget *>("updateChannels"),
+            "About has a separate Manage updates button");
+    manage->click();
+    require(sheet && !pending, "opening the sheet does not check for a release");
+    auto *scheduleRow = sheet->findChild<QPushButton *>("automaticUpdateChecks");
+    auto *off = sheet->findChild<QCheckBox *>("automaticUpdatesOff");
+    auto *daily = sheet->findChild<QCheckBox *>("automaticUpdatesDaily");
+    require(scheduleRow && off && daily && !daily->isVisible(),
+            "schedule choices are in a separate picker");
+    scheduleRow->click();
+    require(off->isVisible() && off->isChecked() && !off->accessibleDescription().isEmpty()
+                    && !daily->accessibleDescription().isEmpty(),
+            "the picker explains both choices and defaults to Off");
+    daily->click();
+    require(automatic && !pending && scheduleRow->isVisible(),
+            "Daily saves the preference and returns without checking");
+    auto *beta = sheet->findChild<QCheckBox *>("updateBeta");
+    auto *nightly = sheet->findChild<QCheckBox *>("updateNightly");
+    auto *button = sheet->findChild<QPushButton *>("checkForUpdate");
+    require(beta && nightly && button && beta->isChecked(), "About honors a saved Beta choice");
+    const auto action = [&](const char *name) {
+        for (auto *item : sheet->findChildren<QPushButton *>(name))
+            if (item->isVisible())
+                return item;
+        return static_cast<QPushButton *>(nullptr);
+    };
+    require(button->height() == scheduleRow->height(),
+            "all update actions have the same row height");
+    button->click();
+    require(pending && action("cancelUpdateCheck") && !button->isVisible(),
+            "checking opens a cancellable modal");
+    pending("You have the latest version", {});
+    require(action("closeUpdateResult") && !button->isVisible(), "results open in a notice");
+    action("closeUpdateResult")->click();
+    require(button->isVisible(), "closing the notice restores Manage updates");
+    button->click();
+    action("cancelUpdateCheck")->click();
+    auto *channelRow = sheet->findChild<QPushButton *>("updateChannels");
+    require(channelRow && !nightly->isVisible(), "channel choices appear only in the picker");
+    channelRow->click();
+    require(nightly->isVisible() && !button->isVisible(),
+            "the radio picker replaces the management card");
+    nightly->click();
+    require(!nightly->isVisible() && button->isVisible(),
+            "choosing a channel returns to Manage updates");
+    bool installed = false;
+    pending("v1.2.2", [&] { installed = true; });
+    button->click();
+    require(!installed && checked == UpdateChannel::Nightly && saved == checked,
+            "changing channel discards the earlier offer and checks the selected channel");
+    pending("v1.0-beta.12", [&] { installed = true; });
+    require(action("updateNotNow") && action("updateNow"),
+            "manual and automatic offers use the same actions");
+    action("updateNotNow")->click();
+    require(!installed && button->isVisible(), "Not Now returns without installing");
+    button->click();
+    pending("v1.0-beta.12", [&] { installed = true; });
+    action("updateNow")->click();
+    require(installed, "the current offer installs after confirmation");
+    require(!sheet->isVisible(), "confirmation dismisses the sheet before installing");
+    manage->click();
+    require(sheet->findChild<QCheckBox *>("automaticUpdatesDaily")->isChecked(),
+            "About restores automatic checks");
+    require(sheet->findChild<QCheckBox *>("updateNightly")->isChecked(),
+            "About restores the saved channel");
+    sheet->findChild<QPushButton *>("automaticUpdateChecks")->click();
+    sheet->findChild<QCheckBox *>("automaticUpdatesOff")->click();
+    require(!automatic, "Off disables the saved daily check");
+}
+
 int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
-    QWidget opening;
-    QWidget cover(&opening);
-    for (bool dark : { false, true }) {
-        opening.setProperty("reader_dark", dark);
-        kobalt::platform::pageRefresh(&cover, true);
-        kobalt::platform::coverRefresh(&cover);
-        require(cover.testAttribute(Qt::WA_KoboEpdUpdateModePartial),
-                "Cover replacement did not request partial mode");
-        require(!cover.testAttribute(Qt::WA_KoboEpdUpdateModeFull)
-                        && !cover.testAttribute(Qt::WA_KoboEpdUpdateModeHeuristic)
-                        && !cover.testAttribute(Qt::WA_KoboEpdWfModeGC16),
-                "Cover replacement retained a full refresh or cleanup policy");
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-        require(cover.testAttribute(static_cast<Qt::WidgetAttribute>(dark ? 141 : 137))
-                        && !cover.testAttribute(static_cast<Qt::WidgetAttribute>(140)),
-                "Qt5 cover replacement did not request its non-cleanup waveform");
-#else
-        require(cover.testAttribute(Qt::WA_KoboEpdWfModeAutoText)
-                        && !cover.testAttribute(Qt::WA_KoboEpdWfModeAutoImage)
-                        && !cover.testAttribute(Qt::WA_KoboEpdWfModeGCK16)
-                        && cover.testAttribute(Qt::WA_KoboEpdFlagDarkMode) == dark,
-                "Qt6 cover replacement lost its text waveform or dark flag");
-#endif
+    pewter::dictionary::check();
+    {
+        kobalt::BrowserHandoff handoff;
+        QWidget reader, mainWindow;
+        mainWindow.setObjectName("MainWindow");
+        QWidget browser(&mainWindow);
+        browser.setObjectName("N3BrowserView");
+        browser.hide();
+        reader.show();
+        handoff.begin(&reader, [] { return true; }, false);
+        mainWindow.show();
+        require(reader.isVisible(), "Opening the native main window hid the reader too early");
+        browser.show();
+        require(reader.isHidden() && kobalt::BrowserHandoff::activeFor(&reader),
+                "Full-screen browser did not take over from the reader");
+        browser.hide();
+        require(reader.isVisible() && !kobalt::BrowserHandoff::activeFor(&reader),
+                "Leaving the full-screen browser did not restore the reader");
     }
+    checkUpdateChannels();
+    checkSleepRefresh();
+    checkReaderRefresh();
+    checkBattery();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    checkBrowserLayout();
+#endif
+    pewter::options().powerBook = { { "ContentID", "finished" }, { "ReadStatus", 2 } };
+    pewter::clearCalls();
+    require(kobalt::nickel::nativePowerBook() == pewter::options().powerBook,
+            "read the finished volume selected for the native power view");
+    requireNames(pewter::callNames(),
+                 QList<QByteArray>{ "N3PowerWorkflowManager::getLatestVolume" },
+                 "power selection uses the cached volume");
+    require(!kobalt::nativeLandscapeBezelOnLeft(), "other panels keep the standard landscape turn");
+    pewter::options().claraColour = true;
+    require(kobalt::nativeLandscapeBezelOnLeft(), "Clara Colour reverses landscape");
+    pewter::options().claraColour = false;
+    pewter::options().claraBW = true;
+    require(kobalt::nativeLandscapeBezelOnLeft(), "Clara BW reverses landscape");
+    pewter::options().claraBW = false;
     for (bool cover : { false, true }) {
         for (bool full : { false, true }) {
             for (bool info : { false, true }) {
@@ -63,6 +707,12 @@ int main(int argc, char **argv)
     for (bool tolino : { false, true }) {
         pewter::options().tolino = tolino;
         require(kobalt::nativeReaderSleepScreenAvailable(), "sleep screens support both brands");
+        const auto services = kobalt::nickel::readerHostServices();
+        require(services.hardware.brand
+                        == (tolino ? kobalt::ReaderBrand::Tolino : kobalt::ReaderBrand::Kobo),
+                "host reports the active Nickel brand");
+        require(services.lifecycle.preferEmbeddedSleepCover == tolino,
+                "Tolino prefers the embedded sleep cover");
         require(kobalt::nativeReaderCoverPath(nullptr).isEmpty(), "missing volume has no cover");
         require(kobalt::nativeReaderCoverPath(&volume).isEmpty(), "empty image ID has no cover");
         volume.data->values["ImageID"] = QStringLiteral("default");
@@ -73,8 +723,24 @@ int main(int argc, char **argv)
                     "both brands use the full-size native cover");
         requireSame(pewter::find("Image::getFileName")->arguments.value("type"),
                     QStringLiteral("N3_FULL"), "cover lookup requests the full-size image");
+        pewter::clearCalls();
+        requireSame(kobalt::nativeReaderCoverPath(&volume, kobalt::NativeCoverSize::Grid),
+                    QStringLiteral("/covers/book-N3_LIBRARY_GRID"),
+                    "both brands use the grid thumbnail for opening");
+        requireSame(pewter::find("Image::getFileName")->arguments.value("type"),
+                    QStringLiteral("N3_LIBRARY_GRID"), "opening never requests sleep artwork");
         volume.data->values.clear();
     }
-    std::puts("PASS native UI sleep and covers");
+    {
+        // The Library and the books it opens read Large Print Mode from the
+        // host; only books opened from Nickel get it from the coordinator.
+        const auto services = kobalt::nickel::readerHostServices();
+        require(bool(services.display.textScale), "host reports Nickel's Large Print scale");
+        application.setProperty("fontScale", 1.5);
+        requireSame(services.display.textScale(), 1.5, "Large Print reaches the Library");
+        application.setProperty("fontScale", QVariant());
+        requireSame(services.display.textScale(), 1.0, "no Large Print leaves the standard size");
+    }
+    std::puts("PASS native UI sleep, covers and battery");
     return 0;
 }

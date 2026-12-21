@@ -48,7 +48,7 @@ inline constexpr Px sliderFillHeight{ 4 };
 inline constexpr Px sliderMarkerTop{ 3 }, sliderMarkerHeight{ 8 }, sliderMarkerWidth{ 2 };
 inline constexpr Px iconCanvas{ 64 }, actionInkSize{ 52 }, closeInkSize{ 44 }, iconSize{ 48 },
         chapterIconSize{ 44 };
-inline constexpr Px iconButtonWidth{ 72 }, typographyButtonWidth{ 72 }, buttonRadius{ 0 };
+inline constexpr Px iconButtonWidth{ 72 }, buttonRadius{ 0 };
 inline constexpr Px toolbarButtonSize{ 68 };
 inline constexpr Px elidingIconGap{ 16 };
 inline constexpr Px outlinedHeight{ 54 }, outlinedVerticalPadding{ 8 },
@@ -56,14 +56,12 @@ inline constexpr Px outlinedHeight{ 54 }, outlinedVerticalPadding{ 8 },
 } // namespace control
 
 namespace panel {
-inline constexpr PxMargins toolbarMargins{ 16, 12, 16, 12 },
-        footerMargins{ spacing::gutter, Px{ 16 }, spacing::gutter, Px{ 16 } };
+inline constexpr PxMargins toolbarMargins{ 16, 12, 16, 12 };
 inline constexpr PxMargins margins{ 32, 32, 32, 32 }, rowsMargins{ 16, 0, 16, 0 };
 inline constexpr PxMargins contentMargins{ margins.left() + rowsMargins.left(), spacing::section,
                                            margins.right() + rowsMargins.right(),
                                            spacing::section };
-inline constexpr Px gap{ 8 }, toolbarGap{ 18 }, footerGap{ 18 }, toolbarHeight{ 152 },
-        footerHeight{ 280 };
+inline constexpr Px gap{ 8 }, toolbarGap{ 18 }, toolbarHeight{ 152 };
 inline constexpr Px exitLabelExtraRight{ 6 };
 inline constexpr PxMargins statusMargins{ 12, 0, 15, 0 };
 // The status line's text and the boxes around it grow with large text. The
@@ -82,11 +80,6 @@ inline constexpr qreal batteryStroke = 1.5;
 inline QRect toolbar(const QSize &size)
 {
     return { 0, 0, size.width(), toolbarHeight };
-}
-
-inline QRect footer(const QSize &size)
-{
-    return { 0, size.height() - footerHeight, size.width(), footerHeight };
 }
 } // namespace panel
 
@@ -136,19 +129,29 @@ inline constexpr Px checkboxSize{ 40 }, checkboxTop{ 4 }, labelLeft{ 0 }, toggle
 inline constexpr Px descriptionTop{ 48 }, descriptionBottom{ 16 };
 // Keep supporting text clear of the row edges when it sets the row's height.
 inline constexpr Px descriptionPadding{ 12 };
+// The Display tab's Modes row: a cell's padding above and below its content
+// and beside a neighbouring cell, its end padding after the check box, and
+// the check box, a little smaller than a Settings row's.
+inline constexpr Px modeCellTop{ 22 }, modeCellSide{ 24 }, modeCellEnd{ 16 };
+inline constexpr Px modeCheck{ 36 };
+// The widest page that shows the modes as cells; wider pages show Settings
+// rows. Like every size here, it is physical: 960 is 3.2 inches. A six-inch
+// page in portrait is about 880 wide beside the tab rail, and a phone's is
+// narrower. A seven-inch page is about 1040 at 125% text, and landscape
+// pages are wider still. 960 sits between the two.
+inline constexpr Px modeCellsWidth{ 960 };
 } // namespace settings
 
 namespace about {
 inline constexpr PxMargins margins{ 16, 16, 16, 16 };
 inline constexpr Px logoSize{ 112 }, wordmarkText{ 72 };
 inline constexpr TextPx exitText{ 40 };
-inline constexpr Px gap{ 20 }, textWidth{ 760 }, actionHeight{ 48 };
+inline constexpr Px gap{ 20 }, actionHeight{ 48 };
 // Version, Qt build and commit form one block with tighter lines, between two rules.
-// sectionGap is the extra room outside the rules. The description's line box
-// keeps 5 px more above its capitals than below its descenders, so the button
-// needs 5 px more for the drawn gaps around the description to match.
-inline constexpr Px buildGap{ 6 }, ruleWidth{ 420 }, sectionGap{ 16 }, buttonGap{ 21 };
-inline constexpr TextPx commitText{ 26 };
+inline constexpr Px buildGap{ 6 }, ruleWidth{ 420 }, sectionGap{ 16 };
+inline constexpr TextPx creditText{ 26 }, buildNumberText{ 22 };
+inline constexpr TextPx providersHeading{ 25 }, providerText{ 23 };
+inline constexpr Px providersGap{ 14 };
 } // namespace about
 
 namespace navigation {
@@ -196,16 +199,21 @@ inline constexpr Px cellWidth{ 118 }, inset{ 36 };
 inline constexpr Px compactCellWidth{ 96 };
 inline constexpr IconPx cellIcon{ 40 }, backIcon{ 44 };
 inline constexpr Px returnLabelGap{ 25 }; // 6 points at 300 ppi.
-inline constexpr Px returnArrowOffset{ 2 }, returnTitleOffset{ 1 };
 inline constexpr TextPx labelText{ 30 }, descriptionText{ 25 }, countText{ 28 }, tabText{ 26 },
         titleText{ about::exitText };
 // A bottom tab centers its icon and label as one group.
 inline constexpr IconPx tabIcon{ 48 };
 inline constexpr Px tabGap{ 10 };
+inline constexpr Px bottomTabHeight{ 118 }, bottomTabGap{ 13 };
+inline constexpr TextPx bottomTabText{ 25 };
 inline constexpr TextPx captionText{ 22 }, numberText{ 22 };
 // The small label above a caption dropdown's value.
 inline constexpr TextPx captionLabelText{ 17 };
+// The distance between the centres of a list row's label and its note line.
+// It grows with the text, so larger labels keep their gap to the note.
+inline constexpr TextPx noteLinePitch{ 40 };
 inline constexpr Px captionSpacing{ 2 };
+inline constexpr Px themingRowHeight{ 140 };
 inline constexpr Px listActionHeight{ list::twoLines }, menuActionHeight{ 128 },
         optionHeight{ list::twoLines }, checkSize{ 48 };
 // Settings tabs stack an icon over a label, as the bottom tabs do. The rail
@@ -252,7 +260,24 @@ inline constexpr Px minimumBarHeight{ 20 }, minimumBarWidth{ 6 }, maximumBarWidt
         narrowBarWidth{ 16 };
 inline constexpr Px sparseGap{ 12 };
 inline constexpr Px outline{ 2 }, fillInset{ 4 }, narrowFillInset{ 2 };
+// The Activity row under the cells. The chart gives up the height.
+inline constexpr Px activityHeight{ 84 }, activityIconGap{ 18 }, activityColumnWidth{ 170 };
 } // namespace chapters
+
+namespace activity {
+// Activity: today and the streak, the week's bars, figure cells, a month
+// calendar, books, a book's progress, reading hours and milestones.
+inline constexpr Px figureText{ 80 };
+inline constexpr Px barGap{ 40 }, maximumBarWidth{ 96 }, valueGap{ 10 }, labelGap{ 14 };
+inline constexpr Px dayGap{ 6 }, dayPadding{ 10 }, todayOutline{ 5 }, legendSwatch{ 26 };
+inline constexpr Px yearInset{ 24 }, yearPadding{ 12 }, yearGap{ 3 };
+inline constexpr Px rowHeight{ 156 }, progressWidth{ 250 }, progressHeight{ 16 };
+inline constexpr Px sessionHeight{ 85 }, chartInset{ 74 };
+inline constexpr Px badgeSize{ 100 }, badgeRule{ 3 };
+inline constexpr Px milestoneTop{ 20 }, milestoneGap{ 16 }, milestoneBottom{ 28 },
+        milestoneRow{ 150 }, milestoneRowGap{ 32 };
+inline constexpr Px lineWidth{ 5 }, dotRadius{ 8 };
+} // namespace activity
 
 namespace list {
 // Section strips keep the status strip's standard height.
@@ -270,37 +295,46 @@ inline constexpr int closeGuardMilliseconds = 400;
 } // namespace contents
 
 namespace reading {
+inline constexpr Px loadingIcon{ 94 }, loadingGap{ 15 };
+inline constexpr int loadingOutline = 2; // Keep both pixels on low-density panels.
 // Reading chrome uses the same default for both strips, independently of control text.
 inline constexpr Px defaultHeaderText{ 24 }, defaultFooterText{ 24 };
 
 inline int textPixels(int size, bool footer)
 {
-    return px(size + (footer ? defaultFooterText.design() - defaultHeaderText.design() : 0));
+    const int design =
+            size + (footer ? defaultFooterText.design() - defaultHeaderText.design() : 0);
+    // The reader chooses each strip's text size. Only screen density scales it.
+    return px(design);
 }
 
-inline int stripHeight(int size)
+inline int stripDesignHeight(int size)
 {
-    return px(48 + 2 * (size - defaultHeaderText.design()));
+    // Small through Medium share the same reading area.
+    if (size <= 26)
+        return 48;
+    return 48 + 2 * (size - defaultHeaderText.design());
 }
 
-// Preserve the old edge alignment through Large; give larger text a taller band.
-inline int textBandHeight(int size)
+inline int stripHeight(int size, int extra = 0)
 {
-    return px(48 + qMax(0, size - 28) * 2);
+    return px(stripDesignHeight(size) + extra);
 }
 
-inline constexpr Px progressHeight{ 24 };
 inline constexpr Px headerSide{ 28 }, headerTextGap{ 24 }, batteryGap{ 8 };
-inline constexpr Px progressBottom{ 14 }, progressFillHeight{ 4 };
+// The rule faces the screen edge and the fill faces the text.
+inline constexpr Px progressEdgeInset{ 8 }, progressRuleHeight{ 3 }, progressFillHeight{ 4 },
+        progressTextGap{ 4 };
+inline constexpr Px progressRuleEdge = progressEdgeInset + progressRuleHeight;
+inline constexpr Px progressHeight = progressRuleEdge + progressFillHeight + progressTextGap;
 } // namespace reading
 
 namespace headerFooter {
 // The slot map is a short page: one-line slot rows, their text at the top
 // and bottom edges as on the page, and a few lines between them.
-inline constexpr Px mapRowHeight{ list::oneLine }, mapLineHeight{ 4 };
-inline constexpr Px mapLineGap{ 12 }, mapLineInset{ list::inset }, mapEdgeInset{ 10 };
+inline constexpr Px mapRowHeight{ list::oneLine }, minimumBodyHeight{ 20 };
 // Each slot is a dashed box around its text, so it reads as something to tap.
-inline constexpr Px slotGap{ 8 }, slotPadding{ 8 }, slotDash{ 4 }, mapSideInset{ 7 };
+inline constexpr Px slotDash{ 4 };
 inline constexpr TextPx valueText{ control::captionValueText }, emptyText{ chrome::captionText };
 // Preset miniatures: a page, then its name in a block as tall as a segment,
 // which grows with large text.
@@ -323,7 +357,7 @@ inline constexpr int hintDelayMilliseconds = 4000;
 inline constexpr qreal referenceWidth = 402, referenceHeight = 543;
 inline constexpr qreal brandText = 40.5, labelText = 14.25, hintText = 8;
 inline const QRectF icon{ 172, 160, 58.5, 63 };
-inline const QRectF cover{ 91, 57, 220, 330 };
+inline const QRectF cover{ 124, 112, 154, 231 };
 inline constexpr qreal iconBarHeight = 6.5, iconBarPitch = 11.3, finalBarWidth = 42.3;
 inline const QRectF brand{ 100, 242, 202, 58 };
 inline const QRectF label{ 60, 412, 282, 24 };
@@ -350,6 +384,9 @@ inline constexpr Px cardWidth{ 760 }, height{ 144 }, sideClearance{ 32 };
 inline constexpr PxMargins cardMargins{ 32, 28, 32, 28 };
 inline constexpr Px cardGap{ 20 }, headingGap{ 12 };
 inline constexpr Px progressHeight{ 32 };
+// Modal titles and descriptions are larger than Settings rows, so a dialog
+// reads as its own text rather than as a row.
+inline constexpr TextPx titleText{ 34 }, descriptionText{ 28 };
 
 inline QRect centered(const QSize &size)
 {
@@ -380,8 +417,15 @@ inline constexpr TextPx noticeText{ 24 };
 } // namespace acknowledgments
 
 namespace selection {
-inline constexpr Px outline{ 2 }, handleRadius{ 14 }, handleHitRadius{ 32 };
-}
+// A handle drag starts within handleHitRadius of the drawn dot, about 8 mm
+// across. Over the selection menu card only the dot itself starts a drag.
+// A held handle grows, so the finger sees what it moves.
+inline constexpr Px outline{ 2 }, handleRadius{ 18 }, handlePressedRadius{ 24 },
+        handleHitRadius{ 48 };
+// The selection menu reopens this long after a handle is released, unless a
+// handle is pressed again first.
+inline constexpr int reopenMilliseconds = 1500;
+} // namespace selection
 
 namespace input {
 // A long press on controls, lists and the library. Word lookup in the reader
@@ -398,8 +442,8 @@ inline constexpr Px choiceHeight{ 72 };
 } // namespace lookup
 
 namespace links {
-inline constexpr Px returnWidth{ 400 }, returnHeight{ 120 }, popupWidth{ 440 }, actionHeight{ 96 };
-// Link discovery above the tabs uses the same row height as the return row.
+inline constexpr Px returnHeight{ 120 }, popupWidth{ 440 }, actionHeight{ 96 };
+// Space between the two labels in the link reveal hint.
 inline constexpr Px hintGap{ 24 };
 // Revealed links: a tint and an outline around each link rectangle. Stacked
 // links keep a gap between their outlines.
@@ -412,7 +456,6 @@ inline constexpr int excerptLines = 2;
 inline constexpr TextPx excerptText{ 32 };
 inline constexpr Px captionTop{ list::lineInset }, excerptTop{ 58 }, rowBottom{ list::lineInset };
 inline constexpr int excerptLineHeight = 130; // Percentage, independent of screen density.
-inline constexpr Px emptyTop{ 48 }, emptyBottom{ 40 };
 } // namespace search
 
 } // namespace kobalt::ui::metrics

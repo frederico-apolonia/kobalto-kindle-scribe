@@ -1,5 +1,5 @@
 #pragma once
-#include "modals.h"
+#include "modal_overlay.h"
 #include "ui/controls/icons.h"
 #include <functional>
 
@@ -20,6 +20,9 @@ struct ActionMenuItem
     ControlIcon icon = ControlIcon::More;
     std::function<void()> triggered;
     bool chevron = false;
+    bool startsSection = false;
+    QString disabledReason = {};
+    QString description = {};
 };
 
 inline ActionMenuItem actionItem(const QString &text, const QString &name, ControlIcon icon,

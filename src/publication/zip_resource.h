@@ -3,22 +3,31 @@
 #include <QString>
 #include <QIODevice>
 #include <memory>
+#include <vector>
+
+class QFile;
 
 namespace kobalt {
+namespace zip {
+struct Directory;
+}
+
 // One archive directory, bounded to 4 MiB and 4096 entries. It retains no
 // resource bytes or open files and is released with its publication owner.
 class ZipResourceIndex
 {
 public:
-    ZipResourceIndex();
-    ~ZipResourceIndex();
-    ZipResourceIndex(const ZipResourceIndex &) = delete;
-    ZipResourceIndex &operator=(const ZipResourceIndex &) = delete;
+    bool empty() const { return !data_; }
+
+    bool matches(QIODevice &source) const;
 
 private:
     friend class ZipResource;
     struct Data;
-    std::unique_ptr<Data> data_;
+    friend class Publication;
+    std::shared_ptr<const Data> data_;
+    bool assign(QIODevice &source, const zip::Directory &contents, std::vector<int> offsets,
+                bool inspected);
     bool prepare(QIODevice &source);
 };
 
@@ -42,10 +51,15 @@ public:
               qint64 limit = 32 * 1024 * 1024);
     QByteArray next();
     qint64 size() const;
+    // The CRC-32 of the member in the archive directory. A stream that
+    // finishes valid delivered bytes with this CRC-32.
+    quint32 crc() const;
     bool valid() const;
     bool finished() const;
 
 private:
+    void clear();
+    std::unique_ptr<QFile> ownedFile_;
     struct Data;
     std::unique_ptr<Data> data_;
 };

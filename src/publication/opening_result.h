@@ -40,6 +40,15 @@ public:
         return result;
     }
 
+    // A successful opening used a fallback for the saved local reading position.
+    bool recoveredPosition = false;
+
+    // The book opened, but its saved native location could not be restored.
+    bool nativePositionFallback = false;
+
+    // Archive path of the OPF when requested by the host.
+    QString packagePath;
+
     bool ready() const { return !failed_; }
 
     const OpeningFailure *failure() const { return failed_ ? &failure_ : nullptr; }

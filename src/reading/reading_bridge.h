@@ -2,7 +2,9 @@
 #include "native_save_result.h"
 #include "native_activity_result.h"
 #include "native_sync_policy.h"
-#include "chapter.h"
+#include "model/chapter.h"
+#include "engine/word_counts.h"
+#include <limits>
 #include <functional>
 
 namespace kobalt {
@@ -18,6 +20,8 @@ struct ReadingActivity
     ChapterSelection chapter;
     // Native mapping captured with the displayed frame; empty when unsupported.
     QString nativePosition = {};
+    // Scope for time estimates. Activity observations cover the whole volume.
+    WordRange estimateRange{ 0, std::numeric_limits<qint64>::max() };
 };
 
 struct ReadingEstimates
@@ -27,7 +31,7 @@ struct ReadingEstimates
 };
 
 // GUI-thread services for a platform's existing reading database and activity
-// recorder. A standalone reader has no bridge; local state still belongs to
+// recorder. A application reader has no bridge; local state still belongs to
 // ReadingBook. The bridge never owns the engine session or publication access.
 class ReadingBridge
 {
@@ -45,7 +49,20 @@ public:
 
     virtual NativeSyncPolicy nativeSyncPolicy() const { return {}; }
 
+    virtual void requestBookmark(std::function<void(const ReadingProgress &)>) { }
+
     virtual ReadingProgress read(QString *error = nullptr) const = 0;
+
+    // Collect a completed interactive read, or start one when requested. A
+    // platform that queues the read wakes the reader when its result is ready.
+    virtual bool poll(bool requested, ReadingProgress &result)
+    {
+        if (!requested)
+            return false;
+        result = read();
+        return true;
+    }
+
     virtual bool takeChange() = 0;
 
     // True when takeChange() reports every change, from the platform's own
@@ -85,7 +102,13 @@ public:
     // reports it with saves::settled(), so a waiting close continues at once.
     virtual bool readingSavePending() const { return false; }
 
-    virtual void retryFailedReadingSave() { }
+    // Retry the saved interval without ending the interval now being read.
+    virtual void retryFailedReadingSave(std::function<void(NativeActivityResult)> done,
+                                        ReadingSaveRetry)
+    {
+        if (done)
+            done(NativeActivityResult::NotRequired);
+    }
 
     // Called on the GUI thread when a background pace refresh changes estimates.
     std::function<void()> estimatesChanged;

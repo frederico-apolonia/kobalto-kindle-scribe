@@ -12,6 +12,7 @@
 namespace kobalt {
 class ReaderSession;
 struct BookmarkLocations;
+struct TextRange;
 
 // An edit changes the list at once. Its save runs on a writer thread, because
 // each save syncs storage several times. When the newest save fails, the list
@@ -32,7 +33,13 @@ public:
 
     QString error() const { return error_; }
 
+    quint64 generation() const { return generation_; }
+
     const QVector<Highlight> &highlights() const;
+
+    int indexOf(const QString &id) const { return indices_.value(id, -1); }
+
+    const Highlight *find(const QString &id) const;
     // Ordinary reading fetches payloads only for visible rows or an edited passage.
     bool excerpts(const QStringList &ids, QVector<HighlightExcerpt> *rows);
     bool detail(const QString &id, Highlight *row);
@@ -51,21 +58,26 @@ public:
 
     // Empty id creates a distinct passage. Existing IDs replace that passage.
     // Ranges may touch, but cannot overlap another saved passage.
-    // Completion is always called while this session lives, false on stale work.
+    // Completion returns the accepted passage ID, or an empty ID on failure
+    // or stale work. The asynchronous storage write can still fail.
     void save(const QString &start, const QString &end, const QString &id = {},
-              std::function<void(bool)> finished = {}, const QString &chosenEnd = {},
-              bool sentenceEndPolicy = false, const QString &chosenStart = {},
-              bool sentenceStartPolicy = false, const QString &color = {},
-              const QString &style = {});
+              std::function<void(const QString &)> finished = {});
+    void savePrepared(const TextRange &range, quint64 revision, quint64 generation,
+                      const QString &id, std::function<void(const QString &)> finished,
+                      const QString &color = {}, const QString &style = {});
     // Omitted save colors preserve an existing passage, or use gray for a new one.
     // Recolor changes only the color and commits atomically with rollback on failure.
     bool recolor(const QString &id, const QString &color);
     bool restyle(const QString &id, const QString &style);
     // Empty fields preserve saved values. Both changes persist together or roll back.
     bool updateAppearance(const QString &id, const QString &color, const QString &style);
+    // Replaces the passage's note. A note of only whitespace removes it.
+    bool setNote(const QString &id, const QString &note);
+    bool setEditorNote(const Highlight &original, quint64 generation, const QString &note);
     bool remove(const QString &id);
 
     // True until the newest save has reported back.
+    bool discardQueuedWrites() { return !writer_ || writer_->discardQueued(); }
     bool saving() const { return reported_ < posted_; }
 
     // Waits for the running and pending save, for example before USB export.
@@ -76,7 +88,9 @@ public:
     bool retryFailedSave();
     // `failed` reports a refused edit or a failed save. `saveFailed` reports
     // only a failed save, after the list has returned to the saved one.
-    std::function<void()> changed, failed, saveFailed;
+    std::function<void()> changed, failed, saved, saveFailed;
+    // Optional UTC time that dates a saved passage. Empty uses the system clock.
+    std::function<QDateTime()> utcNow;
 
 private:
     bool persist(QVector<Highlight> highlights);
@@ -85,12 +99,14 @@ private:
     void finishSave(quint64 id, bool ok, const QString &error, quint64 before,
                     const QVector<Highlight> &highlights);
     void adoptSaved();
-    void remember(const QVector<Highlight> &highlights);
+    void indexHighlights();
+    bool updateNote(const Highlight &full, const QString &note, bool editorOwnsRetry);
     ReaderSession &session_;
     std::function<QString()> layout;
     std::unique_ptr<HighlightStore> store_;
     QString layout_, lookup_, error_;
-    QVector<int> pages_, order_;
+    QStringList printedPages_;
+    QVector<int> pages_, order_, bookPages_;
     std::shared_ptr<std::atomic_bool> lookupCancelled_;
     quint64 generation_ = 0;
     quint64 layoutRevision_ = 0, lookupRevision_ = 0, lookupRequest_ = 0;
@@ -103,11 +119,15 @@ private:
     QVector<Highlight> saved_;
     QVector<Highlight> retryHighlights_;
     bool retryPending_ = false;
+    // A failed editor write leaves its draft in the editor. Keep any earlier
+    // edits which shared the same writer snapshot available for retry.
+    quint64 editorWrite_ = 0;
+    QVector<Highlight> beforeEditorWrite_;
     quint64 posted_ = 0, reported_ = 0, adopted_ = 0;
     // Counts errors, so a save clears only errors set before it was posted.
     quint64 errors_ = 0;
-    // Excerpts known without a database read: edited passages, and the last
-    // rows read. A list refresh after an edit then need not wait for its save.
-    QHash<QString, HighlightExcerpt> known_;
+    // Positions refer to the current metadata, independent of list sort order.
+    QHash<QString, int> indices_;
+    QHash<QString, HighlightExcerpt> visible_;
 };
 } // namespace kobalt

@@ -1,6 +1,7 @@
 #pragma once
 #include "reader_session.h"
-#include "publication/publication.h"
+#include "publication/local_resources.h"
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 
@@ -10,19 +11,25 @@ namespace kobalt {
 // Everything one opening needs, copied on the GUI thread before the job starts.
 struct OpeningJob
 {
-    std::shared_ptr<EngineDocument> engine;
+    std::shared_ptr<Engine> engine;
     QString path;
     QSize size;
     // The saved book state. mergeSavedState edits it in place.
     QJsonObject saved;
-    QString nativeLocation;
+    QString nativeLocation, exactHostPassage, localFallbackPosition;
+    bool needPackagePath = false;
     std::shared_ptr<SourceLease> lease;
     ResourceFactory factory;
+    std::shared_ptr<const InspectedSource> inspected;
     PositionCodec positions;
-    QString systemFont, layoutCachePath, documentCachePath, userStyleSheetPath, coverPath;
+    QString systemFont, documentCachePath, userStyleSheetPath;
+    bool captureThumbnail = false;
+    bool waitForFirstPaint = false;
     QString customPinsPath, dictionariesPath;
     QJsonObject pinnedAppearance, appearanceDefaults;
-    bool restartAtStart = false;
+    bool restartAtStart = false, keepPosition = false;
+    bool printed = false;
+    bool migrateKoboDocumentCache = false;
     ReaderMarkupRequest markup;
     quint64 markupGeneration = 0;
 
@@ -30,16 +37,12 @@ struct OpeningJob
     // The hash is empty when that opening cannot be reused.
     QByteArray retainedHash;
     QJsonObject retainedSettings;
-    bool retainedWarning = false;
-    QJsonObject retainedDetails;
 
     // Each callback queues its work on the GUI thread and drops it there
-    // when the session has moved on. `coverReady` is empty when nobody wants the cover.
+    // when the session has moved on.
     OpeningProgress progress;
     std::function<void()> notifyReuse;
     std::function<void(QImage)> coverReady;
-    // False once a newer request replaced this one or the source is gone.
-    std::function<bool()> current;
 
     bool cancelled() const { return !lease || lease->revoked(); }
 
@@ -60,8 +63,6 @@ struct OpeningOutput
     OpeningResult outcome;
     QByteArray digest, syncDigest;
     bool savedMatches = false;
-    bool formattingWarning = false;
-    QJsonObject formattingDetails;
 };
 
 // The values that the stages of one opening share. Lives on the engine worker.
@@ -70,6 +71,7 @@ struct OpeningState
     QElapsedTimer timer;
     OpeningResult outcome;
     ReaderFrame frame;
+    QJsonObject captureTimes;
     QFile file;
     Publication publication;
     QByteArray digest, syncDigest;
@@ -77,15 +79,14 @@ struct OpeningState
     // Set by mergeSavedState. `initial` is the host position to open at, if any.
     bool restart = false;
     QString initial;
+    const char *positionSource = "start";
     std::shared_ptr<ResourceCache> resources;
     std::shared_ptr<std::atomic_bool> contentRejected = std::make_shared<std::atomic_bool>(false);
     // The first readable text resource. Reading it checks that the host still serves the book.
     QString probe;
-    bool coverPublished = false;
-    bool retainedHit = false, cacheHit = false, cacheStored = false;
-    bool formattingWarning = false;
-    QJsonObject formattingDetails;
-    qint64 directoryMs = 0, hashMs = 0, inspectionMs = 0, modelMs = 0;
+    QImage thumbnail;
+    bool retainedHit = false;
+    qint64 directoryMs = 0, hashMs = 0, modelMs = 0;
 };
 
 // The stages, in the order runOpening calls them. Each one leaves a failure in
@@ -108,8 +109,16 @@ void logOpeningPhases(const OpeningJob &job, const OpeningState &state);
 // Runs on the engine worker, inside an EngineJob.
 OpeningOutput runOpening(OpeningJob &job);
 
-// Defined in reader_session.cpp, which uses them for every later frame too.
-void captureChapters(ReaderFrame &result, EngineDocument &engine);
-ReaderFrame capture(EngineDocument &engine, const PositionCodec &positions, bool neighbours = true,
-                    const ReaderMarkupRequest &markup = {}, quint64 markupGeneration = 0);
+// Shared engine-worker queries for opening and subsequent frames.
+void captureChapters(ReaderFrame &result, Engine &engine,
+                     const std::function<bool()> &current = {});
+BookmarkLocations captureBookmarkLocations(Engine &engine, const QStringList &positions,
+                                           bool rangeEndpoints, bool sourceOrder,
+                                           const std::function<bool()> &current = {},
+                                           bool printed = false);
+// `times` gets the milliseconds of each step, for the diagnostics of a slow
+// page turn.
+ReaderFrame capture(Engine &engine, const PositionCodec &positions, bool neighbours = true,
+                    const ReaderMarkupRequest &markup = {}, quint64 markupGeneration = 0,
+                    bool printed = false, QJsonObject *times = nullptr);
 } // namespace kobalt

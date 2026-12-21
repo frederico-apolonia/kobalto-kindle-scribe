@@ -1,14 +1,43 @@
 #include "arrangement.h"
+#include "support/qt_compat.h"
 #include <algorithm>
 
 namespace kobalt::library {
 namespace {
+QString foldedKey(const QString &text, bool numeric)
+{
+    const auto decomposed = text.normalized(QString::NormalizationForm_KD);
+    QString result;
+    result.reserve(decomposed.size());
+    for (int i = 0; i < decomposed.size(); ++i) {
+        const auto character = decomposed.at(i);
+        if (character.category() == QChar::Mark_NonSpacing)
+            continue;
+        // Decimal runs must also compare consistently against non-digits.
+        // Keep the original script in search queries and matches.
+        if (numeric && character.unicode() >= 0x80) {
+            uint code = character.unicode();
+            if (character.isHighSurrogate() && i + 1 < decomposed.size()
+                && decomposed.at(i + 1).isLowSurrogate())
+                code = QChar::surrogateToUcs4(character, decomposed.at(i + 1));
+            if (QChar::isDigit(code)) {
+                result.append(QChar('0' + QChar::digitValue(code)));
+                if (character.isHighSurrogate())
+                    ++i;
+                continue;
+            }
+        }
+        result.append(character.toCaseFolded());
+    }
+    return result;
+}
+
 // Compares without case or accents, and reads runs of digits as numbers so
 // "Book 9" comes before "Book 10". QCollator would depend on whether Qt was
 // built with ICU, which differs between hosts.
 int naturalCompare(const QString &first, const QString &second)
 {
-    const auto a = searchKey(first), b = searchKey(second);
+    const auto a = foldedKey(first, true), b = foldedKey(second, true);
     int i = 0, j = 0;
     while (i < a.size() && j < b.size()) {
         if (a[i].isDigit() && b[j].isDigit()) {
@@ -44,21 +73,16 @@ QString surnameKey(const QString &author)
 {
     if (author.contains(','))
         return author;
-    const auto parts = author.split(' ', Qt::SkipEmptyParts);
-    return parts.isEmpty() ? QString()
-                           : parts.last() + ' ' + parts.mid(0, parts.size() - 1).join(' ');
+    const auto parts = author.split(' ', qt::skipEmptyParts);
+    return parts.isEmpty()
+            ? QString()
+            : parts.last() + ' ' + QStringList(parts.mid(0, parts.size() - 1)).join(' ');
 }
 } // namespace
 
 QString searchKey(const QString &text)
 {
-    const auto decomposed = text.normalized(QString::NormalizationForm_KD);
-    QString result;
-    result.reserve(decomposed.size());
-    for (const auto character : decomposed)
-        if (character.category() != QChar::Mark_NonSpacing)
-            result.append(character.toCaseFolded());
-    return result;
+    return foldedKey(text, false);
 }
 
 QString firstAuthor(const Book &book)
@@ -75,7 +99,8 @@ QVector<const Book *> arrange(const Index &index, const Query &query)
     QVector<const Book *> result;
     const auto needle = searchKey(query.text.trimmed());
     for (const auto &book : index.books) {
-        if (book.hidden || (query.hideFinished && book.status() == Status::Finished))
+        if (book.hidden || (query.filter == Filter::Reading && book.status() != Status::Reading)
+            || (query.filter == Filter::HideFinished && book.status() == Status::Finished))
             continue;
         if (!needle.isEmpty() && !searchKey(book.displayTitle()).contains(needle)
             && !searchKey(book.author).contains(needle) && !searchKey(book.series).contains(needle))

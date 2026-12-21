@@ -1,6 +1,8 @@
 #pragma once
 #include "metrics.h"
 #include <QFont>
+#include <functional>
+#include <memory>
 
 class QWidget;
 class QLineEdit;
@@ -10,6 +12,7 @@ class AssetBundle;
 }
 
 namespace kobalt::ui {
+bool registerEditorFont(const QFont &font, const QString &word = {});
 // Load native-editor script fallbacks only when their characters are displayed.
 void prepareNativeEditor(QLineEdit *editor);
 // Consume verified bytes on the GUI thread before constructing reading controls.
@@ -22,19 +25,27 @@ bool initializeInterfaceFonts(const AssetBundle &assets, bool *changed = nullptr
 // manifest, so the opening view draws in its own fonts before the whole
 // bundle is verified. Later openings reuse the registered faces.
 bool initializeOpeningFonts(const AssetBundle &assets);
-// Reads the interface faces and checks them against the manifest on a worker
-// thread. The next initializeOpeningFonts() takes the result, so the first
-// opening view does no storage reads for them. Call on the GUI thread. The
-// worker keeps its own asset readers, so `assets` need not outlive it.
-void prepareOpeningFonts(const AssetBundle &assets);
+struct OpeningFontData;
+using OpeningFonts = std::shared_ptr<const OpeningFontData>;
+// Read and check the interface faces on the storage worker after bundle verification.
+// A superseded storage operation stops before reading the next face.
+OpeningFonts readOpeningFonts(const AssetBundle &assets, const std::function<bool()> &current = {});
+// On the GUI thread, stage the result for this bundle. An empty result releases it.
+void setPreparedOpeningFonts(const AssetBundle &assets, OpeningFonts fonts);
+// Whether the bundle's current verification has interface faces that need no
+// file read: staged by the worker or already registered.
+bool openingFontsPrepared(const AssetBundle &assets);
 // Register bundled faces; never change Nickel's application font.
 QFont interfaceFont(int pixels = -1);
 // Empty families restore the bundled interface and strip defaults.
 void setInterfaceFontFamily(const QString &family);
 void setInterfaceMonoFontFamily(const QString &family);
 void setHeaderFooterFontFamily(const QString &family);
+QString defaultHeaderFooterFontFamily();
 QFont headerFooterFont(int pixels = -1);
 void setHeaderFooterAddedWeight(int steps);
+bool interfaceFontsMatch(const QString &mainFace, const QString &monoFace, const QString &stripFace,
+                         int uiWeight, int stripWeight);
 int headerFooterAddedWeight();
 // Default keeps the native text path. Extra weight uses synthetic FreeType strokes.
 int headerFooterTextWeight();
@@ -48,6 +59,8 @@ int opticalCenterShift(const QFont &first, const QFont &last);
 void keepInterfaceUnhinted(QWidget *window);
 QFont chromeFont(int pixels = -1);
 QFont brandFont(int pixels, bool italic = false);
+// For book titles, use one face that covers all visible letters when possible.
+QFont brandFontForText(int pixels, const QString &text);
 // Uppercase, spaced monospace for notes, counts and section captions.
 QFont captionFont(int pixels = metrics::chrome::captionText);
 
@@ -65,6 +78,8 @@ inline constexpr int heavierTextSteps = 3;
 // whether the weight changed.
 bool setInterfaceWeight(int steps);
 int interfaceWeight();
+int interfaceBaseWeight();
+void setInterfaceAddedWeight(int steps);
 // Draws the widgets under `root` again with the current faces.
 void refreshInterfaceText(QWidget *root);
 // A copy of `font` that loads its faces again. Documents that keep a font

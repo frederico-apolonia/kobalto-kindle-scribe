@@ -1,21 +1,27 @@
+#include "ui/controls/panel.h"
 #include "sleep_gallery.h"
-#include "settings_panel.h"
 
-#include "app/reader/views/sleep_screen.h"
+#include "app/reader/sleep/sleep_screen.h"
+#include "platform/api/display_refresh.h"
+#include "render/sleep_paint.h"
 #include "support/strings.h"
-#include "ui/controls/buttons.h"
+#include "ui/controls/buttons/cell_button.h"
+#include "ui/controls/buttons/check_cell_button.h"
+#include "ui/controls/page_heading.h"
 #include "ui/controls/paging.h"
-#include "ui/dialogs/modals.h"
-#include "ui/controls/text.h"
+#include "ui/dialogs/button_feedback.h"
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
 #include "ui/style/private_text.h"
 #include "ui/style/scale.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
 
 #include <QHBoxLayout>
 #include <QMouseEvent>
+#include <QPointer>
+#include <QPolygonF>
+#include <QRegion>
 #include <QPainter>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -34,7 +40,7 @@ class SleepGalleryGrid final : public QWidget
 public:
     explicit SleepGalleryGrid(SleepGallery *gallery) : QWidget(gallery), gallery(gallery)
     {
-        setObjectName("rrSleepGalleryGrid");
+        setObjectName("sleepGalleryGrid");
         setAttribute(Qt::WA_OpaquePaintEvent);
         hold.setSingleShot(true);
         hold.setInterval(600);
@@ -42,11 +48,18 @@ public:
             // A long press on an entry that has options opens them instead of choosing.
             auto *owner = this->gallery;
             if (pressed < 0 || !owner->customize
-                || owner->entries_[pressed].design != sleep::Design::Night)
+                || !owner->customizable(owner->entries_[pressed].design))
                 return;
-            held = true;
-            owner->customize(owner->entries_[pressed].design);
+            const auto design = owner->entries_[pressed].design;
+            cancelPress();
+            owner->customize(design);
         });
+    }
+
+    void cancelPress()
+    {
+        hold.stop();
+        pressed = -1;
     }
 
     QRect cell(int slot) const
@@ -87,6 +100,14 @@ public:
     }
 
 protected:
+    bool event(QEvent *event) override
+    {
+        if (event->type() == QEvent::TouchCancel || event->type() == QEvent::UngrabMouse
+            || event->type() == QEvent::Hide)
+            cancelPress();
+        return QWidget::event(event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
@@ -108,20 +129,30 @@ protected:
     // Accept the press so the release, which chooses, comes here too.
     void mousePressEvent(QMouseEvent *event) override
     {
+        if (event->button() != Qt::LeftButton)
+            return QWidget::mousePressEvent(event);
         event->accept();
+        cancelPress();
         pressed = entryAt(event->pos());
-        held = false;
-        hold.start();
+        if (pressed >= 0)
+            hold.start();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (entryAt(event->pos()) != pressed)
+            cancelPress();
+        QWidget::mouseMoveEvent(event);
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        hold.stop();
+        if (event->button() != Qt::LeftButton)
+            return QWidget::mouseReleaseEvent(event);
         const int index = entryAt(event->pos());
-        const bool wasHeld = held;
-        held = false;
-        pressed = -1;
-        if (index < 0 || wasHeld)
+        const bool selected = index >= 0 && index == pressed;
+        cancelPress();
+        if (!selected)
             return;
         const auto entry = gallery->entries_[index];
         if (!entry.enabled) {
@@ -129,8 +160,11 @@ protected:
                 gallery->unavailable(entry.design);
             return;
         }
-        gallery->current_ = entry.design;
-        update();
+        // Custom is chosen when its editor closes with Done.
+        if (entry.design != sleep::Design::Custom) {
+            gallery->current_ = entry.design;
+            update();
+        }
         if (gallery->chosen)
             gallery->chosen(entry.design);
     }
@@ -141,9 +175,15 @@ private:
     {
         const auto area = previewArea(slot);
         const bool selected = entry.design == gallery->current_;
+        // A disabled entry fades only its preview. Its radio and name take the
+        // solid disabled label color, as disabled rows do.
+        painter.save();
+        platform::prepareImagePaint(this, painter, platform::ImageSurface::Preview);
         if (!entry.enabled)
             painter.setOpacity(.45);
         painter.drawImage(area.topLeft(), gallery->preview(entry, area.size()));
+        painter.restore();
+        const auto ink = entry.enabled ? colors.ink : colors.disabledLabel;
         painter.setRenderHint(QPainter::Antialiasing, false);
         const int gap = ui::px(8);
         if (selected) {
@@ -174,28 +214,26 @@ private:
         int x = cellArea.left() + (cellArea.width() - dot - spacing - nameWidth) / 2;
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF track(x + 1, top + (lineHeight - dot) / 2.0 + 1, dot - 2, dot - 2);
-        painter.setPen(QPen(colors.ink, ui::px(2)));
+        painter.setPen(QPen(ink, ui::px(2)));
         painter.setBrush(colors.paper);
         painter.drawEllipse(track);
         if (selected) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(colors.ink);
+            painter.setBrush(ink);
             const qreal inset = track.width() / 4;
             painter.drawEllipse(track.adjusted(inset, inset, -inset, -inset));
         }
         x += dot + spacing;
-        painter.setPen(colors.ink);
+        painter.setPen(ink);
         painter.setFont(name);
         ui::drawSegmentPrivateText(painter, QRect(x, top, nameWidth + 2, lineHeight),
                                    ui::elideInterfaceText(label, name, nameWidth + 2),
                                    Qt::AlignLeft);
-        painter.setOpacity(1);
     }
 
     SleepGallery *gallery;
     QTimer hold;
     int pressed = -1;
-    bool held = false;
 };
 
 SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Design current,
@@ -211,50 +249,62 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
                                     qMax(screen.width(), screen.height()))),
       readingScreen_(screen)
 {
-    setObjectName("rrSleepGallery");
+    setObjectName("sleepGallery");
     auto *rows = new QVBoxLayout(this);
     rows->setContentsMargins(0, 0, 0, 0);
     rows->setSpacing(0);
     // The header matches Settings: a title in the brand face, a heavy rule
     // under it, and a close cell, here on the right.
     auto *heading = new ui::Panel(this, Qt::BottomEdge);
-    heading->setObjectName("rrSleepGalleryHeader");
+    heading->setObjectName("sleepGalleryHeader");
     heading->setEdgeWidth(chrome::heavyRule);
     heading->setFixedHeight(chrome::actionHeight);
     auto *headingRows = new QHBoxLayout(heading);
     headingRows->setContentsMargins(0, 0, 0, chrome::heavyRule);
     headingRows->setSpacing(0);
-    title_ = new SettingsTitle(strings::get("sleep.gallery_title"), heading);
-    title_->setObjectName("rrSleepGalleryTitle");
+    title_ = new ui::PageHeading(strings::get("sleep.gallery_title"), heading);
+    title_->setObjectName("sleepGalleryTitle");
     title_->setContentsMargins(chrome::inset, 0, chrome::inset, 0);
-    ui::readerStyle(title_, ui::styles::brand(chrome::titleText) + "background:transparent;");
+    ui::setTreeLook(title_, ui::looks::brand(chrome::titleText).transparent());
     headingRows->addWidget(title_, 1);
     followOrientation_ = new ui::CheckCellButton(ui::ControlIcon::DeviceRotate, heading);
     followOrientation_->setChecked(followReading);
-    followOrientation_->setObjectName("rrSleepFollowOrientation");
+    followOrientation_->setObjectName("sleepFollowOrientation");
     followOrientation_->setAccessibleName(strings::get("sleep.follow_orientation"));
     followOrientation_->setRule(Qt::LeftEdge);
     followOrientation_->setFixedWidth(chrome::cellWidth);
     headingRows->addWidget(followOrientation_);
     orientationNotice_ = new ui::ButtonFeedback(this);
-    orientationNotice_->setObjectName("rrSleepOrientationNotice");
+    orientationNotice_->setObjectName("sleepOrientationNotice");
     connect(followOrientation_, &QPushButton::clicked, this, [this](bool checked) {
-        if (followOrientationChanged && !followOrientationChanged(checked)) {
-            followOrientation_->setChecked(!checked);
-            return;
-        }
-        screen_ = checked ? readingScreen_
-                          : QSize(qMin(readingScreen_.width(), readingScreen_.height()),
-                                  qMax(readingScreen_.width(), readingScreen_.height()));
-        previews_.clear();
-        grid_->update();
-        orientationNotice_->showFor(
-                followOrientation_,
-                strings::get(checked ? "sleep.rotation_enabled" : "sleep.rotation_disabled"),
-                { ui::ButtonFeedback::AnchorSide::Below, {}, {} });
+        followOrientation_->setEnabled(false);
+        const auto finish = [guard = QPointer<SleepGallery>(this), checked](bool saved) {
+            if (!guard)
+                return;
+            auto &gallery = *guard;
+            gallery.followOrientation_->setEnabled(true);
+            if (!saved) {
+                gallery.followOrientation_->setChecked(!checked);
+                return;
+            }
+            const auto size = gallery.readingScreen_;
+            gallery.screen_ = checked
+                    ? size
+                    : QSize(qMin(size.width(), size.height()), qMax(size.width(), size.height()));
+            gallery.previews_.clear();
+            gallery.grid_->update();
+            gallery.orientationNotice_->showFor(
+                    gallery.followOrientation_,
+                    strings::get(checked ? "sleep.rotation_enabled" : "sleep.rotation_disabled"),
+                    { ui::ButtonFeedback::AnchorSide::Below, {}, {} });
+        };
+        if (followOrientationChanged)
+            followOrientationChanged(checked, finish);
+        else
+            finish(true);
     });
     close_ = new ui::CellButton(ui::ControlIcon::Close, heading);
-    close_->setObjectName("rrSleepGalleryClose");
+    close_->setObjectName("sleepGalleryClose");
     close_->setAccessibleName(strings::get("settings.close"));
     close_->setRule(Qt::LeftEdge);
     close_->setFixedWidth(chrome::cellWidth);
@@ -266,11 +316,9 @@ SleepGallery::SleepGallery(QWidget *parent, QVector<Entry> entries, sleep::Desig
     rows->addWidget(heading);
     grid_ = new SleepGalleryGrid(this);
     rows->addWidget(grid_, 1);
-    pager_ = new ui::PagerBar(this, "rrSleepGallery");
+    pager_ = new ui::PagerBar(this, "sleepGallery");
     rows->addWidget(pager_);
-    connect(pager_->previous, &QPushButton::clicked, this,
-            [this] { showPage(pager_->turnTarget(-1)); });
-    connect(pager_->next, &QPushButton::clicked, this, [this] { showPage(pager_->turnTarget(1)); });
+    pager_->onTurn(this, [this](int direction) { showPage(pager_->turnTarget(direction)); });
     int start = 0;
     for (int index = 0; index < entries_.size(); ++index)
         if (entries_[index].design == current_)
@@ -293,7 +341,10 @@ int SleepGallery::pageCount() const
 
 void SleepGallery::showPage(int page)
 {
-    pageIndex_ = qBound(0, page, pageCount() - 1);
+    const int next = qBound(0, page, pageCount() - 1);
+    if (next != pageIndex_)
+        grid_->cancelPress();
+    pageIndex_ = next;
     pager_->setPage(pageIndex_, pageCount());
     grid_->update();
 }
@@ -318,6 +369,59 @@ void SleepGallery::setSample(const sleep::Snapshot &sample)
     sample_ = sample;
     previews_.clear();
     grid_->update();
+}
+
+void SleepGallery::setCustom(const sleep::Custom &custom)
+{
+    custom_ = custom;
+    previews_.remove(int(sleep::Design::Custom));
+    grid_->update();
+}
+
+void SleepGallery::setWallpapers(const QImage &sleeping, const QImage &poweredOff)
+{
+    wallpaper_ = sleeping;
+    offWallpaper_ = poweredOff;
+    previews_.remove(int(sleep::Design::Custom));
+    grid_->update();
+}
+
+void SleepGallery::setPlaces(const QHash<int, sleep::Place> &places)
+{
+    places_ = places;
+    previews_.clear();
+    grid_->update();
+}
+
+void SleepGallery::setCurrent(sleep::Design design)
+{
+    current_ = design;
+    grid_->update();
+}
+
+sleep::Look SleepGallery::look(sleep::Design design, bool poweredOff) const
+{
+    if (design == sleep::Design::Custom) {
+        const auto &layer = poweredOff && !custom_.same ? custom_.off : custom_.sleep;
+        return sleep::look(layer);
+    }
+    auto tile = sleep::Tile::None;
+    if (design == sleep::Design::Bookmark)
+        tile = sleep::Tile::Bookmark;
+    else if (design == sleep::Design::Card)
+        tile = sleep::Tile::Card;
+    else if (design == sleep::Design::Page || design == sleep::Design::Overlay)
+        tile = sample_.tile;
+    return { design, sleep::backdrop(design), tile };
+}
+
+bool SleepGallery::customizable(sleep::Design design) const
+{
+    if (design == sleep::Design::Night || design == sleep::Design::Custom)
+        return true;
+    if (design == sleep::Design::Stock)
+        return false;
+    return !sleep::places(sleep::statusDesign(look(design))).isEmpty();
 }
 
 void SleepGallery::setOverlay(const QImage &overlay)
@@ -401,19 +505,32 @@ QImage SleepGallery::preview(const Entry &entry, QSize size)
                  Qt::AlignLeft | Qt::AlignVCenter, status);
         }
     } else {
-        auto shot = sample_;
-        shot.design = entry.design;
-        shot.mode = sleep::backdrop(entry.design);
-        if (!sleep::tiled(entry.design))
-            shot.tile = sleep::Tile::None;
-        else if (entry.design == sleep::Design::Bookmark)
-            shot.tile = sleep::Tile::Bookmark;
-        else if (entry.design == sleep::Design::Card)
-            shot.tile = sleep::Tile::Card;
-        else if (entry.design == sleep::Design::Cover)
-            shot.tile = sleep::Tile::None;
-        paintSleepPreview(painter, QRectF(QPointF(), QSizeF(size)), screen_, cover_, pageImage_,
-                          overlay_, shot);
+        const auto draw = [&](bool poweredOff) {
+            const auto chosen = look(entry.design, poweredOff);
+            auto shot = sample_;
+            shot.design = chosen.design;
+            shot.mode = chosen.mode;
+            shot.tile = chosen.tile;
+            shot.place = places_.value(int(sleep::statusDesign(chosen)), sleep::Place::Default);
+            if (poweredOff)
+                shot.dark = true;
+            paintSleepPreview(painter, QRectF(QPointF(), QSizeF(size)), screen_, cover_, pageImage_,
+                              overlay_, shot, poweredOff ? offWallpaper_ : wallpaper_,
+                              poweredOff ? SleepStatus::PoweredOff : SleepStatus::Sleeping);
+        };
+        draw(false);
+        if (entry.design == sleep::Design::Custom && !custom_.same) {
+            // A different power-off screen fills the lower-right half.
+            QPolygonF half;
+            half << QPointF(size.width(), 0) << QPointF(size.width(), size.height())
+                 << QPointF(0, size.height());
+            painter.save();
+            painter.setClipRegion(QRegion(half.toPolygon()));
+            draw(true);
+            painter.restore();
+            painter.setPen(QPen(ui::themeColors(this).ink, ui::px(2)));
+            painter.drawLine(QPointF(size.width(), 0), QPointF(0, size.height()));
+        }
     }
     painter.end();
     previews_.insert(key, image);

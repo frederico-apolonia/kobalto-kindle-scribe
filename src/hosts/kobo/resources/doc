@@ -1,0 +1,60 @@
+Kobalt, an alternative reader for Kobo firmware 4, 5 and 6.
+
+The default build opens DRM-free EPUBs, including DRM-free Kobo purchases.
+Nickel checks access; Kobalt reads the unencrypted EPUB resources directly.
+Protected books show a short handoff screen, then open in Nickel's reader.
+Previews, PDFs and unsupported formats open directly in Nickel's reader.
+A loading failure offers Try built-in reader or Go back.
+
+Reading Settings has a Kobalt section at the top. Open books in Kobalt
+is on after installation. Turn it off to use Nickel's reader for later
+books. The choice is saved in config.json in this folder. Long-press a
+book to open it once with the other reader.
+
+Tap the left or right third of the page to turn pages, or swipe. Tap the
+middle or the title for the menus. The bottom tabs open Chapters, Text,
+Layout, Light, Stats and Search. Settings is at the top.
+
+Fonts and their manifest are in releases/current/package/assets/.
+Reader preferences are in userdata/settings.json. Book settings,
+positions, bookmarks and annotations are in userdata/kobalt.sqlite.
+In integrated mode, Kobalt also saves your position to Nickel when
+you leave a book.
+
+When you upgrade from beta 10 or earlier, Kobalt copies your profile
+into userdata/. After you see the first page of a book, Kobalt moves
+the originals to userdata/backups/legacy-profile/. If Kobalt imports
+old JSON reading data into the database, it keeps the imported files
+in userdata/migration-backup/. Keep these backups until you have
+checked your books.
+
+If saved data is damaged or comes from an unsupported version, Kobalt
+moves the affected files to userdata/backups/, starts from defaults
+and tells you.
+
+To remove Kobalt, delete only releases/uninstall (uninstall on older
+builds). Eject the Kobo and restart it. To remove your data too,
+reconnect after the restart, back up any books and data you want
+to keep, then delete this folder.
+
+A temporary test build creates uninstall-now and removes
+itself on the next restart. To install a new build over a temporary one,
+delete uninstall-now before you eject.
+
+If Kobalt fails to start twice in a row, it removes itself on the
+next startup and leaves startup-removed.txt here. Your books, settings
+and reading data stay on the device. Reinstall Kobalt to try again.
+
+Kobalt always keeps an event log in diagnostics/. events.jsonl and
+events.jsonl.previous are limited to 128 KiB each. They contain no book
+text or account data. To also write the inspection reports state.json
+and session.json there, create diagnostics-enabled here and restart.
+These reports can contain book identifiers. Keep them private.
+
+When Nickel crashes, Kobalt writes a report in crash-reporting/. It
+keeps the newest 20 reports. They contain no book text.
+
+At each start, Kobalt also copies Kobo's own crash and freeze logs
+there, as firmware-*.log, before Nickel deletes them. It keeps the
+newest 20. These copies include system log lines, which can name files
+and networks; check them before you share them.

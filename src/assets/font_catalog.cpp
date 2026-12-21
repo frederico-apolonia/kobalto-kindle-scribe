@@ -1,5 +1,7 @@
 #include "font_catalog.h"
+#include <QDateTime>
 #include <QDir>
+#include <QFileInfo>
 #include <QFile>
 #include <QMap>
 #include <algorithm>
@@ -8,6 +10,49 @@
 #include FT_MULTIPLE_MASTERS_H
 
 namespace kobalt {
+bool internationalSupplementalFont(const QString &family)
+{
+    static const QStringList specialistFamilies{ "Noto Naskh Arabic",   "Noto Sans Math",
+                                                 "Noto Serif",          "Noto Serif Armenian",
+                                                 "Noto Serif Bengali",  "Noto Serif Devanagari",
+                                                 "Noto Serif Georgian", "Noto Serif Hebrew",
+                                                 "Noto Serif Tamil",    "Noto Serif Thai" };
+    return family.startsWith("Noto Serif CJK ") || specialistFamilies.contains(family);
+}
+
+FontSection fontSection(const ReadingFont &font)
+{
+    if (font.origin == FontOrigin::Recommended)
+        return FontSection::Recommended;
+    if (font.origin == FontOrigin::Sideloaded)
+        return FontSection::Sideloaded;
+    if (font.origin == FontOrigin::Interface
+        && (font.family == "IBM Plex Mono" || font.family == "IBM Plex Sans"
+            || font.family == "Kalam" || font.family == "Playpen Sans"))
+        return FontSection::Ui;
+    if (font.origin == FontOrigin::BuiltIn)
+        return FontSection::BuiltIn;
+
+    return internationalSupplementalFont(font.family) ? FontSection::International
+                                                      : FontSection::Supplemental;
+}
+
+void sortFontSections(QVector<ReadingFont> &fonts, bool sideloadedFirst)
+{
+    std::stable_sort(fonts.begin(), fonts.end(), [=](const ReadingFont &a, const ReadingFont &b) {
+        const auto left = fontSection(a), right = fontSection(b);
+        if (left != right) {
+            if (sideloadedFirst
+                && (left == FontSection::Sideloaded || right == FontSection::Sideloaded))
+                return left == FontSection::Sideloaded;
+            return left < right;
+        }
+        return left == FontSection::Supplemental
+                && fontDisplayName(a.family).compare(fontDisplayName(b.family), Qt::CaseInsensitive)
+                < 0;
+    });
+}
+
 QVector<ReadingFont> orderedReadingFonts(QVector<ReadingFont> fonts, const QStringList &selected)
 {
     const auto available = fonts;
@@ -20,8 +65,9 @@ QVector<ReadingFont> orderedReadingFonts(QVector<ReadingFont> fonts, const QStri
                                    // families also gain KF. Match complete family names, not display
                                    // labels or filenames, and require an available counterpart.
                                    const auto base = font.family.mid(3);
-                                   const bool unprefixed = base == "Libron" || base == "Sourcerer"
-                                           || base == "Cartisse" || base == "Readerly";
+                                   const bool unprefixed = base == "Amaron" || base == "Libron"
+                                           || base == "Sourcerer" || base == "Cartisse"
+                                           || base == "Readerly";
                                    return std::any_of(
                                            available.cbegin(), available.cend(),
                                            [&](const ReadingFont &other) {
@@ -89,13 +135,17 @@ QStringList sideloadedFontFiles(const QString &directory)
 bool FontSources::operator==(const FontSources &other) const
 {
     return bundled == other.bundled && systemDirectory == other.systemDirectory
-            && sideloadDirectory == other.sideloadDirectory && systemFiles == other.systemFiles;
+            && sideloadDirectories == other.sideloadDirectories && systemFiles == other.systemFiles;
 }
 
 bool EngineFontInputs::operator==(const EngineFontInputs &other) const
 {
     return sources == other.sources && fallbackFiles == other.fallbackFiles
-            && hyphenationDirectory == other.hyphenationDirectory;
+            && hyphenationDirectory == other.hyphenationDirectory
+            && excludedHyphenation == other.excludedHyphenation
+            && verifiedFontDigests == other.verifiedFontDigests
+            && compiledHyphenation == other.compiledHyphenation
+            && contentAddressedFontDirectory == other.contentAddressedFontDirectory;
 }
 
 QString fontFamilyKey(const QString &family)
@@ -132,7 +182,47 @@ FontOpticalSizeAxis fontOpticalSizeAxis(const QVector<ReadingFont> &fonts, const
     return {};
 }
 
-QVector<ReadingFont> discoverReadingFonts(const FontSources &sources)
+QVector<QPair<QString, FontOrigin>> candidateFontFiles(const FontSources &sources)
+{
+    QVector<QPair<QString, FontOrigin>> files;
+    const auto core = [](const QString &path) {
+        return path.contains("/ebook-core/") || path.contains("/ebook-core-");
+    };
+    for (const auto &path : sources.bundled)
+        if (core(path))
+            files.append({ path, FontOrigin::Recommended });
+    for (const auto &path : sources.systemFiles)
+        files.append({ path, FontOrigin::BuiltIn });
+    if (!sources.systemDirectory.isEmpty()) {
+        const QDir directory(sources.systemDirectory);
+        for (const auto &name : directory.entryList({ "*.ttf", "*.otf" }, QDir::Files, QDir::Name))
+            files.append({ directory.filePath(name), FontOrigin::BuiltIn });
+    }
+    for (const auto &directory : sources.sideloadDirectories)
+        for (const auto &path : sideloadedFontFiles(directory))
+            files.append({ path, FontOrigin::Sideloaded });
+    // The UI family remains available for renderer-generated image notices,
+    // but it is not a recommended reading font from the Core Collection.
+    for (const auto &path : sources.bundled)
+        if (!core(path))
+            files.append({ path, FontOrigin::Interface });
+    return files;
+}
+
+QByteArray fontDiscoveryStamp(const FontSources &sources)
+{
+    QByteArray stamp;
+    for (const auto &candidate : candidateFontFiles(sources)) {
+        const QFileInfo file(candidate.first);
+        stamp += candidate.first.toUtf8() + '\0' + QByteArray::number(int(candidate.second)) + '\0'
+                + QByteArray::number(file.exists() ? file.size() : -1) + '\0'
+                + QByteArray::number(file.lastModified().toMSecsSinceEpoch()) + '\0';
+    }
+    return stamp;
+}
+
+QVector<ReadingFont> discoverReadingFonts(const FontSources &sources,
+                                          const ReadingFontInspector &inspect)
 {
     FT_Library library = nullptr;
     if (FT_Init_FreeType(&library))
@@ -144,6 +234,14 @@ QVector<ReadingFont> discoverReadingFonts(const FontSources &sources)
         if (FT_New_Face(library, path.toUtf8().constData(), 0, &face))
             return;
         const auto family = QString::fromUtf8(face->family_name);
+        const auto key = fontFamilyKey(family);
+        auto found = seen.constFind(key);
+        if (family.isEmpty()
+            || (found != seen.cend()
+                && (result[*found].origin != origin || result[*found].files.contains(path)))) {
+            FT_Done_Face(face);
+            return;
+        }
         FontWeightAxis axis;
         FontOpticalSizeAxis optical;
         FT_MM_Var *variations = nullptr;
@@ -159,68 +257,51 @@ QVector<ReadingFont> discoverReadingFonts(const FontSources &sources)
             }
             FT_Done_MM_Var(library, variations);
         }
+        if (inspect)
+            inspect(path, face);
         FT_Done_Face(face);
-        if (family.isEmpty())
-            return;
-        const auto key = fontFamilyKey(family);
-        auto found = seen.constFind(key);
+        const qint64 bytes = QFileInfo(path).size();
+        QByteArray version;
+        if (origin == FontOrigin::Sideloaded
+            || (origin == FontOrigin::BuiltIn && !sources.systemFiles.contains(path))) {
+            const QFileInfo file(path);
+            version = path.toUtf8() + '\0' + QByteArray::number(file.size()) + ':'
+                    + QByteArray::number(file.lastModified().toMSecsSinceEpoch()) + '\0';
+        }
         if (found != seen.cend()) {
             auto &entry = result[*found];
-            if (entry.origin == origin && !entry.files.contains(path)) {
-                entry.files.append(path);
-                if (entry.opticalSizeAxis.available() && optical.available()) {
-                    auto &range = entry.opticalSizeAxis;
-                    range.minimum = qMax(range.minimum, optical.minimum);
-                    range.maximum = qMin(range.maximum, optical.maximum);
-                    if (range.available())
-                        range.defaultValue =
-                                qBound(range.minimum, range.defaultValue, range.maximum);
-                    else
-                        range = {};
-                } else
-                    entry.opticalSizeAxis = {};
-                if (entry.weightAxis.available() && axis.available()) {
-                    entry.weightAxis.minimum = qMax(entry.weightAxis.minimum, axis.minimum);
-                    entry.weightAxis.maximum = qMin(entry.weightAxis.maximum, axis.maximum);
-                    if (entry.weightAxis.available())
-                        entry.weightAxis.defaultValue =
-                                qBound(entry.weightAxis.minimum, entry.weightAxis.defaultValue,
-                                       entry.weightAxis.maximum);
-                    else
-                        entry.weightAxis = {};
-                } else {
+            entry.files.append(path);
+            entry.directoryFileVersions += version;
+            entry.bytes += bytes;
+            if (entry.opticalSizeAxis.available() && optical.available()) {
+                auto &range = entry.opticalSizeAxis;
+                range.minimum = qMax(range.minimum, optical.minimum);
+                range.maximum = qMin(range.maximum, optical.maximum);
+                if (range.available())
+                    range.defaultValue = qBound(range.minimum, range.defaultValue, range.maximum);
+                else
+                    range = {};
+            } else
+                entry.opticalSizeAxis = {};
+            if (entry.weightAxis.available() && axis.available()) {
+                entry.weightAxis.minimum = qMax(entry.weightAxis.minimum, axis.minimum);
+                entry.weightAxis.maximum = qMin(entry.weightAxis.maximum, axis.maximum);
+                if (entry.weightAxis.available())
+                    entry.weightAxis.defaultValue =
+                            qBound(entry.weightAxis.minimum, entry.weightAxis.defaultValue,
+                                   entry.weightAxis.maximum);
+                else
                     entry.weightAxis = {};
-                }
+            } else {
+                entry.weightAxis = {};
             }
             return;
         }
         seen.insert(key, result.size());
-        result.append({ family, { path }, origin, axis, optical });
+        result.append({ family, { path }, origin, axis, optical, version, bytes });
     };
-    const auto core = [](const QString &path) {
-        return path.contains("/ebook-core/") || path.contains("/ebook-core-");
-    };
-    for (const auto &path : sources.bundled)
-        if (core(path))
-            add(path, FontOrigin::Recommended);
-    for (const auto &path : sources.systemFiles) {
-        add(path, FontOrigin::BuiltIn);
-    }
-    if (!sources.systemDirectory.isEmpty()) {
-        const QDir directory(sources.systemDirectory);
-        for (const auto &name :
-             directory.entryList({ "*.ttf", "*.otf" }, QDir::Files, QDir::Name)) {
-            add(directory.filePath(name), FontOrigin::BuiltIn);
-        }
-    }
-    for (const auto &path : sideloadedFontFiles(sources.sideloadDirectory)) {
-        add(path, FontOrigin::Sideloaded);
-    }
-    // The UI family remains available for renderer-generated image notices,
-    // but it is not a recommended reading font from the Core Collection.
-    for (const auto &path : sources.bundled)
-        if (!core(path))
-            add(path, FontOrigin::Interface);
+    for (const auto &file : candidateFontFiles(sources))
+        add(file.first, file.second);
     FT_Done_FreeType(library);
     std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) {
         return a.origin == b.origin ? a.family.compare(b.family, Qt::CaseInsensitive) < 0

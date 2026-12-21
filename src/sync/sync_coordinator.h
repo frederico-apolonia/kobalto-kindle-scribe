@@ -53,12 +53,16 @@ public:
 
     void resetBackgroundFailures() { backgroundFailures_ = 0; }
 
+    enum class Order { LocalAhead, RemoteAhead, Same, Unknown, Stale };
+    using Compared = std::function<void(Order)>;
+    std::function<void(const QString &, Compared)> comparePositions;
+
     // False means another attempt still owns the request or connection.
     bool start(Connection connection, bool retryRead);
     bool login(const QString &server, const QString &username, const QString &password,
-               Client::Done done);
+               Client::Done done, Client::ServerDetected detected = {});
     // The owner decides eligibility. Only an existing connection may be used.
-    // An older HTTP request finishes before the final read/write exchange starts.
+    // An older upload finishes before the final read/write exchange starts.
     // The same deadline covers that wait and the exchange. Cancel drops done.
     void flush(bool enabled, Done done);
     void cancel();
@@ -72,6 +76,21 @@ public:
 
     Progress candidate() const { return progress_.candidate(); }
 
+    bool automaticCandidate() const { return progress_.pending() && automaticCandidate_; }
+
+    bool smartJumpFrom(const QString &position) const
+    {
+        return progress_.pending() && !position.isEmpty() && smartJumpFrom_ == position;
+    }
+
+    void requireProgressChoice()
+    {
+        automaticCandidate_ = false;
+        smartJumpFrom_.clear();
+    }
+
+    QJsonObject deferredBaseline() const { return progress_.deferredBaseline(); }
+
     void keepLocal() { progress_.keepLocal(); }
 
     void acceptRemote(const QString &position) { progress_.acceptRemote(position); }
@@ -79,6 +98,9 @@ public:
     void resetProgress() { progress_ = {}; }
 
 private:
+    enum class FinalPhase { Idle, WaitingForUpload, Exchanging };
+    enum class Outcome { Normal, InteractiveConnectionFailed, TimedOut };
+
     static constexpr int finishBudget = 2000;
     Client &client_;
     SyncNetworkFactory networkFactory_;
@@ -90,17 +112,24 @@ private:
     Reconciler progress_;
     Done readerReady_, finished_;
     quint64 epoch_ = 0;
-    bool connecting_ = false, authenticating_ = false, finishing_ = false;
-    bool flushWaiting_ = false, releaseWifi_ = false, retryRead_ = false;
+    FinalPhase finalPhase_ = FinalPhase::Idle;
+    bool connecting_ = false, authenticating_ = false, uploading_ = false;
+    bool releaseWifi_ = false, retryRead_ = false;
+    bool automaticCandidate_ = false, comparing_ = false;
+    QString smartJumpFrom_;
     int backgroundFailures_ = 0;
 
     Context context() const;
     void notify(EventKind kind, const QString &message = {}, bool finalUpload = false,
                 bool interactiveConnectionFailed = false);
     void prepareNetwork(bool interactive, Done ready);
-    void exchange(bool finalUpload);
+    void exchange(bool interactive = false);
+    void compare(const QByteArray &document, const Metadata &metadata, const Progress &local,
+                 const Progress &remote);
+    void upload(const QByteArray &document, const Metadata &metadata, const Progress &local);
+    void synced();
     void whenReady(Done ready);
-    void complete(const QString &message, bool interactiveConnectionFailed = false);
+    void complete(const QString &message, Outcome outcome = Outcome::Normal);
     void cancel(bool keepConnection);
     void releaseConnection();
 };

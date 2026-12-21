@@ -1,92 +1,34 @@
 cmake_minimum_required(VERSION 3.22)
-project(KobaltKindle LANGUAGES C CXX)
+# The Scribe port's own product: the reader of src/ with the host of this folder, built with the fork's Qt (see
+# sdk/) rather than the pinned kobuild SDK. It reuses the shared device build of cmake/reader_device.cmake.
+project(KobaltKindleScribe LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Widgets Network Sensors Sql)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
     message(FATAL_ERROR "Use the prepared Kindle SDK and the kindle preset (32-bit ARM Linux)")
 endif()
 get_filename_component(KOBALT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
-foreach(retired KOBALT_DEPENDENCIES KOBALT_ASSETS)
-    unset(${retired} CACHE)
-endforeach()
-set(source "${KOBALT_ROOT}/src")
-# The dependency set is built once into a cache shared by every build with the same compiler and SDK. libpng and
-# zlib come from the sysroot, as on Kobo: see sdk/build-sysroot-libs.sh.
-include("${KOBALT_ROOT}/dependencies/cache.cmake")
-kobalt_dependencies()
-add_subdirectory("${KOBALT_ROOT}/assets" "${CMAKE_CURRENT_BINARY_DIR}/assets")
+set(KOBALT_TARGET kindle)
+set(host_dir "${CMAKE_CURRENT_LIST_DIR}")
+# The scribe host: no document pickers, its own power events (lipc-wait-event), display and pen/touch plugin.
+set(adapters main.cpp services.cpp lifecycle.cpp light_device.cpp sleep_screen.cpp display.cpp)
+set(shell_sources library_sleep_frame.cpp start_screen.cpp start_screen.h)
+set(reader_platform kindle)
+set(reader_target kobalt_kindle)
+include("${KOBALT_ROOT}/cmake/reader_device.cmake")
+# The About screen names the platform. KOBALT_KINDLE itself selects upstream's libmobi dictionaries and its own
+# include rules, which this host does not use, so it stays unset and only the label is defined.
+target_compile_definitions(kobalt_app PRIVATE KOBALT_KINDLE)
 
-file(READ "${KOBALT_ASSETS}/manifest.json" assets)
-string(JSON KOBALT_VERSION GET "${assets}" version)
-string(JSON count LENGTH "${assets}" files)
-math(EXPR last "${count} - 1")
-set(bundled)
-foreach(index RANGE ${last})
-    string(JSON relative GET "${assets}" files ${index} path)
-    if(IS_ABSOLUTE "${relative}" OR relative MATCHES "(^|/)\\.\\.(/|$)")
-        message(FATAL_ERROR "Invalid runtime asset path: ${relative}")
-    endif()
-    string(JSON expected GET "${assets}" files ${index} sha256)
-    file(SHA256 "${KOBALT_ASSETS}/${relative}" actual)
-    if(NOT actual STREQUAL expected)
-        message(FATAL_ERROR "Prepared runtime asset changed: ${relative}")
-    endif()
-    list(APPEND bundled "${relative}")
-endforeach()
-
-# The generated engine headers, the cache policy, the annotation storage
-# default, kobalt_shared_definitions and kobalt_notice_resources.
-include("${KOBALT_ROOT}/platforms/shared-inputs.cmake")
-set(KOBALT_COMMIT "" CACHE STRING "Source commit, passed by the container launcher")
-option(KOBALT_COMMIT_MODIFIED "Source has uncommitted changes" OFF)
-configure_file("${source}/support/build_info.h.in" build_info.h @ONLY)
-
-# Shared reader code. The Amazon system fonts are obfuscated, so only bundled fonts are used.
-file(GLOB_RECURSE shared CONFIGURE_DEPENDS "${source}/*.cpp" "${source}/*.h")
-# The scenario player (performance evaluation runs) needs Qt's private GUI headers and is not part of a device build.
-list(FILTER shared EXCLUDE REGEX "/src/scenario/")
-list(REMOVE_ITEM shared "${source}/assets/system_fonts.cpp")
-# The reader controller, start screen and canvas are the standalone hosts' shared code, as for Android and desktop.
-file(GLOB adapters CONFIGURE_DEPENDS "*.cpp" "*.h" "../standalone/*.cpp" "../standalone/*.h")
-qt_add_executable(kobalt_kindle ${shared} ${adapters})
-target_include_directories(kobalt_kindle PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_include_directories(kobalt_kindle SYSTEM PRIVATE "${CRENGINE_SOURCE}/crengine/include" "${CRENGINE_BUILD}"
-    "${prefix}/include" "${prefix}/include/harfbuzz" "${prefix}/include/freetype2" "${prefix}/include/fribidi")
-target_compile_options(kobalt_kindle PRIVATE -Wall -Wextra "-iquote${KOBALT_ROOT}" "-iquote${source}")
-target_compile_definitions(kobalt_kindle PRIVATE ${kobalt_shared_definitions})
-# Qt bundles its own FreeType. The engine's glyph calls are redirected to the wrappers in font_weight.cpp so the two
-# copies stay apart, as on Android.
-set(engine "${CMAKE_CURRENT_BINARY_DIR}/libcrengine-reader.a")
-add_custom_command(OUTPUT "${engine}"
-    COMMAND "${CMAKE_OBJCOPY}" --redefine-sym FT_Load_Glyph=kobalt_font_load_glyph
-        --redefine-sym FT_Render_Glyph=kobalt_font_render_glyph "${CRENGINE_BUILD}/libcrengine.a" "${engine}"
-    DEPENDS "${CRENGINE_BUILD}/libcrengine.a" VERBATIM)
-add_custom_target(reader-engine DEPENDS "${engine}")
-add_dependencies(kobalt_kindle reader-engine)
-target_link_libraries(kobalt_kindle PRIVATE Qt6::Widgets Qt6::Network Qt6::Sensors Qt6::Sql "${engine}"
-    "${prefix}/lib/libharfbuzz.a" "${prefix}/lib/libxxhash.a" "${prefix}/lib/libutf8proc.a"
-    "${prefix}/lib/libjpeg.a" "${prefix}/lib/liblunasvg.a" "${prefix}/lib/libfreetype.a"
-    "${prefix}/lib/libfribidi.a" "${prefix}/lib/libunibreak.a" "${KOBALT_TEST_PNG}" z)
-target_link_options(kobalt_kindle PRIVATE -Wl,--exclude-libs,ALL)
-set_target_properties(kobalt_kindle PROPERTIES BUILD_WITH_INSTALL_RPATH ON INSTALL_RPATH "$ORIGIN/lib")
-qt_add_resources(kobalt_kindle notices PREFIX "/kobalt" BASE "${kobalt_notice_base}" FILES ${kobalt_notice_resources})
-
-# Runtime layout next to the executable: kobalt, assets/ (verified above) and the plugin come from this build; lib/
-# (Qt and the C++ runtime) and plugins/sqldrivers come from the Qt SDK.
+# Runtime layout next to the executable: kobalt, assets/ and the plugin come from this build; lib/ (Qt and the C++
+# runtime) and plugins/sqldrivers come from the Qt SDK.
 set(package "${CMAKE_CURRENT_BINARY_DIR}/package")
-set(staged)
-foreach(relative IN LISTS bundled)
-    add_custom_command(OUTPUT "${package}/assets/${relative}"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KOBALT_ASSETS}/${relative}" "${package}/assets/${relative}"
-        DEPENDS "${KOBALT_ASSETS}/${relative}" VERBATIM)
-    list(APPEND staged "${package}/assets/${relative}")
-endforeach()
 add_custom_command(OUTPUT "${package}/assets/manifest.json"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${KOBALT_ASSETS}/manifest.json" "${package}/assets/manifest.json"
-    DEPENDS "${KOBALT_ASSETS}/manifest.json" VERBATIM)
-list(APPEND staged "${package}/assets/manifest.json")
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_BINARY_DIR}/bin/assets" "${package}/assets"
+    DEPENDS kindle-assets VERBATIM)
+set(staged "${package}/assets/manifest.json")
 add_custom_command(OUTPUT "${package}/kobalt"
     COMMAND "${CMAKE_STRIP}" -o "${package}/kobalt" "$<TARGET_FILE:kobalt_kindle>"
     DEPENDS kobalt_kindle VERBATIM)

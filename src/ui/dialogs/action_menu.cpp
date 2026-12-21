@@ -1,8 +1,12 @@
+#include "ui/style/private_text.h"
+#include "ui/controls/text.h"
 #include "action_menu.h"
-#include "ui/controls/buttons.h"
+#include "ui/controls/buttons/button.h"
+#include "ui/controls/buttons/caption_button.h"
+#include "ui/controls/buttons/cell_button.h"
 #include "ui/style/fonts.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
@@ -21,11 +25,10 @@ public:
     {
         setObjectName(item.name);
         setAccessibleName(item.text);
+        setAccessibleDescription(item.description);
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        readerStyle(this,
-                    QString("QPushButton{min-height:%1px;max-height:%1px;padding:0;border:none;}")
-                            .arg(int(metrics::chrome::menuActionHeight)));
+        setLook(this, Look().fixedHeight(metrics::chrome::menuActionHeight).padded(0).unedged());
         setFixedHeight(metrics::chrome::menuActionHeight);
     }
 
@@ -36,10 +39,13 @@ protected:
         const auto colors = parentWidget() ? parentWidget()->palette() : palette();
         const auto paper = colors.color(QPalette::Window), ink = colors.color(QPalette::WindowText);
         const bool pressed = isEnabled() && isDown();
-        const auto foreground = ink;
+        const auto foreground = isEnabled() ? ink : themeColors(this).disabledLabel;
         painter.fillRect(rect(), pressed ? themeColors(this).pressedPaper : paper);
         if (divider)
-            painter.fillRect(0, 0, width(), metrics::control::border, dividerColor(this));
+            painter.fillRect(0, 0, width(),
+                             item.startsSection ? metrics::chrome::heavyRule
+                                                : metrics::control::border,
+                             item.startsSection ? ink : dividerColor(this));
         const int iconSize = metrics::control::iconSize, left = metrics::chrome::inset;
         if (item.hasIcon)
             controlIcon(item.icon, foreground)
@@ -49,7 +55,7 @@ protected:
                                  iconSize, iconSize));
         const int textLeft = left + iconSize + metrics::chrome::selectorGap;
         painter.setFont(interfaceFont(metrics::chrome::labelText));
-        painter.setPen(isEnabled() ? foreground : colors.color(QPalette::Mid));
+        painter.setPen(foreground);
         const int chevronSpace =
                 item.chevron ? int(metrics::chrome::cellIcon + metrics::chrome::selectorGap) : 0;
         const int available = qMax(1, width() - textLeft - metrics::chrome::inset - chevronSpace);
@@ -60,8 +66,23 @@ protected:
                            QRect(width() - metrics::chrome::inset - side, (height() - side) / 2,
                                  side, side));
         }
-        drawOpticalText(painter, QRect(textLeft, 0, available, height()),
-                        elideInterfaceText(text(), painter.font(), available));
+        const auto title = elideInterfaceText(text(), painter.font(), available);
+        if (item.description.isEmpty()) {
+            drawOpticalText(painter, QRect(textLeft, 0, available, height()), title);
+        } else {
+            const auto detailFont = interfaceFont(metrics::chrome::descriptionText);
+            const auto detail = elideInterfaceText(item.description, detailFont, available);
+            const int titleHeight = interfaceInkBounds(title, painter.font()).height();
+            const int detailHeight = interfaceInkBounds(detail, detailFont).height();
+            const int gap = px(9);
+            const int top = (height() - titleHeight - gap - detailHeight) / 2;
+            drawOpticalText(painter, QRect(textLeft, top, available, titleHeight), title);
+            painter.setFont(detailFont);
+            painter.setPen(noteColor(this));
+            drawOpticalText(painter,
+                            QRect(textLeft, top + titleHeight + gap, available, detailHeight),
+                            detail);
+        }
     }
 
 private:
@@ -77,7 +98,7 @@ class MenuHeader final : public QWidget
 public:
     MenuHeader(const ActionMenuHeader &content, QWidget *parent) : QWidget(parent), content(content)
     {
-        setObjectName("rrActionMenuHeader");
+        setObjectName("actionMenuHeader");
         setAccessibleName(QStringList({ content.title, content.detail, content.caption })
                                   .join(' ')
                                   .simplified());
@@ -197,7 +218,7 @@ ActionMenu::ActionMenu(QWidget *parent, const ActionMenuHeader &header,
                        const QVector<ActionMenuItem> &items, const ActionMenuItem &headerAction)
     : ModalOverlay(parent)
 {
-    setProperty("reader_standard_modal", true);
+    setStandardModal(true);
     auto *rowsLayout = card()->rows();
     // The rows reach the card's two-pixel border; only the header keeps the card's margins.
     rowsLayout->setContentsMargins(2, 2, 2, 2);
@@ -229,7 +250,25 @@ ActionMenu::ActionMenu(QWidget *parent, const ActionMenuHeader &header,
     }
     for (const auto &item : items) {
         // Without a header, the first row's divider would double the card's border.
-        auto *row = new ActionRow(item, hasHeader || !rows.isEmpty(), card());
+        const bool divider = hasHeader || !rows.isEmpty();
+        if (!item.disabledReason.isEmpty()) {
+            auto *row = new CaptionButton(CaptionButton::Presentation::ListAction, card());
+            row->setObjectName(item.name);
+            row->setText(item.text);
+            row->setDescription(item.disabledReason);
+            row->setIconVisible(item.hasIcon);
+            if (item.hasIcon)
+                buttonIcon(row, item.icon);
+            row->setChevron(item.chevron);
+            if (divider)
+                row->setRule(Qt::TopEdge);
+            setTreeLook(row, looks::font(metrics::chrome::labelText));
+            row->setEnabled(false);
+            rows.append(row);
+            rowsLayout->addWidget(row);
+            continue;
+        }
+        auto *row = new ActionRow(item, divider, card());
         rows.append(row);
         rowsLayout->addWidget(row);
         const auto triggered = item.triggered;

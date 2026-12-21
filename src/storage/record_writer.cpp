@@ -9,15 +9,33 @@
 #include <exception>
 #include <mutex>
 #include <pthread.h>
+#include <system_error>
 #include <thread>
 #include <time.h>
 #include <utility>
 
 namespace kobalt::storage {
+#ifdef KOBALT_TEST_RECORD_WRITER
+namespace test {
+void beforeWriterStart();
+void adjustWriterTime(clockid_t clock, timespec &now);
+void beforeWriterWait();
+std::chrono::steady_clock::time_point writerQueueTime();
+} // namespace test
+#endif
 namespace {
 // A background write that has waited this long runs before further calls, so
 // a run of reads cannot hold it back.
 constexpr auto backgroundLimit = std::chrono::seconds(2);
+
+std::chrono::steady_clock::time_point queueTime()
+{
+#ifdef KOBALT_TEST_RECORD_WRITER
+    return test::writerQueueTime();
+#else
+    return std::chrono::steady_clock::now();
+#endif
+}
 
 // The Qt 6 toolchain links std::condition_variable::wait against
 // GLIBCXX_3.4.30, which firmware 6 does not provide, so Nickel could not load
@@ -26,38 +44,88 @@ constexpr auto backgroundLimit = std::chrono::seconds(2);
 class Condition
 {
 public:
+#ifndef __APPLE__
+    Condition()
+    {
+        pthread_condattr_t attributes;
+        int error = pthread_condattr_init(&attributes);
+        if (error)
+            throw std::system_error(error, std::generic_category());
+        error = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+        if (!error)
+            error = pthread_cond_init(&condition, &attributes);
+        pthread_condattr_destroy(&attributes);
+        if (error)
+            throw std::system_error(error, std::generic_category());
+    }
+#endif
+
     ~Condition() { pthread_cond_destroy(&condition); }
 
     template <class Ready>
     void wait(std::unique_lock<std::mutex> &lock, Ready ready)
     {
-        while (!ready())
+        while (!ready()) {
+#ifdef KOBALT_TEST_RECORD_WRITER
+            test::beforeWriterWait();
+#endif
             pthread_cond_wait(&condition, lock.mutex()->native_handle());
+        }
     }
 
     // False when `milliseconds` pass first.
     template <class Ready>
     bool waitFor(std::unique_lock<std::mutex> &lock, int milliseconds, Ready ready)
     {
-        timespec deadline;
-        clock_gettime(CLOCK_REALTIME, &deadline);
-        deadline.tv_sec += milliseconds / 1000;
-        deadline.tv_nsec += long(milliseconds % 1000) * 1000000L;
-        if (deadline.tv_nsec >= 1000000000L) {
-            ++deadline.tv_sec;
-            deadline.tv_nsec -= 1000000000L;
-        }
-        while (!ready())
-            if (pthread_cond_timedwait(&condition, lock.mutex()->native_handle(), &deadline)
-                == ETIMEDOUT)
+        const auto deadline = monotonicTime() + std::chrono::milliseconds(milliseconds);
+        while (!ready()) {
+#ifdef __APPLE__
+            // Darwin takes a relative timeout. Keep the same deadline across wakeups.
+            const auto remaining = deadline - monotonicTime();
+            if (remaining <= std::chrono::nanoseconds::zero())
+                return false;
+            const auto timeout = timespecOf(remaining);
+            const int error = pthread_cond_timedwait_relative_np(
+                    &condition, lock.mutex()->native_handle(), &timeout);
+#else
+            const auto timeout = timespecOf(deadline);
+            const int error =
+                    pthread_cond_timedwait(&condition, lock.mutex()->native_handle(), &timeout);
+#endif
+            if (error == ETIMEDOUT)
                 return ready();
+            if (error)
+                throw std::system_error(error, std::generic_category());
+        }
         return true;
     }
 
     void notifyAll() { pthread_cond_broadcast(&condition); }
 
 private:
+    static std::chrono::nanoseconds monotonicTime()
+    {
+        timespec now;
+        constexpr auto clock = CLOCK_MONOTONIC;
+        clock_gettime(clock, &now);
+#ifdef KOBALT_TEST_RECORD_WRITER
+        test::adjustWriterTime(clock, now);
+#endif
+        return std::chrono::seconds(now.tv_sec) + std::chrono::nanoseconds(now.tv_nsec);
+    }
+
+    static timespec timespecOf(std::chrono::nanoseconds duration)
+    {
+        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(duration);
+        return { static_cast<time_t>(seconds.count()),
+                 static_cast<long>((duration - seconds).count()) };
+    }
+
+#ifdef __APPLE__
     pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
+#else
+    pthread_cond_t condition;
+#endif
 };
 } // namespace
 
@@ -69,6 +137,8 @@ private:
 class WriterThread
 {
 public:
+    enum class LaunchFailure { Throw, Report };
+
     // Never destroyed, so no writer outlives its lock at process exit.
     static WriterThread &instance()
     {
@@ -76,36 +146,50 @@ public:
         return *thread;
     }
 
+    bool tryStart()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return start(LaunchFailure::Report);
+    }
+
     bool current()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        return started && std::this_thread::get_id() == runner;
+        return std::this_thread::get_id() == worker.get_id();
     }
 
-    void call(const std::function<void()> &operation)
+    bool call(const std::function<void()> &operation, LaunchFailure launchFailure)
     {
         if (current()) {
             operation();
-            return;
+            return true;
         }
         mainthread::BlockingOperation blockingOperation("profile-database");
         Call request{ operation };
         std::unique_lock<std::mutex> lock(mutex);
+        if (!start(launchFailure))
+            return false;
         calls.push_back(&request);
-        start();
         wake.notifyAll();
         finished.wait(lock, [&request] { return request.done; });
         lock.unlock();
         if (request.error)
             std::rethrow_exception(request.error);
+        return true;
     }
 
-    void drain()
+    bool drain(const std::function<void()> &whenUnstarted)
     {
         mainthread::BlockingOperation blockingOperation("profile-database-drain");
         std::unique_lock<std::mutex> lock(mutex);
         assertNotRunner();
+        if (!worker.joinable()) {
+            if (whenUnstarted)
+                whenUnstarted();
+            return false;
+        }
         finished.wait(lock, [this] { return queue.empty() && calls.empty() && !busy; });
+        return true;
     }
 
     void remove(RecordWriter *writer)
@@ -113,36 +197,58 @@ public:
         std::unique_lock<std::mutex> lock(mutex);
         assertNotRunner();
         finished.wait(lock, [writer] { return !writer->running && !writer->pending; });
-        // A cancelled writer can still be queued without a write.
-        if (writer->queued)
-            queue.erase(std::find(queue.begin(), queue.end(), writer));
     }
 
-    void post(RecordWriter *writer, RecordWriter::Write write, RecordWriter::Done done)
+    bool post(RecordWriter *writer, RecordWriter::Write write, RecordWriter::Done done,
+              LaunchFailure launchFailure)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            writer->pending = std::move(write);
-            writer->pendingDone = std::move(done);
-            if (!writer->queued) {
-                writer->queued = true;
-                writer->queuedAt = std::chrono::steady_clock::now();
-                queue.push_back(writer);
+            if (writer->stopped || !start(launchFailure))
+                return false;
+            if (writer->pending && writer->delivery == RecordWriter::Delivery::Latest) {
+                auto pending = std::find_if(queue.begin(), queue.end(), [writer](const Job &job) {
+                    return job.owner == writer;
+                });
+                pending->write = std::move(write);
+                pending->done = std::move(done);
+            } else {
+                queue.push_back({ writer, std::move(write), std::move(done), queueTime() });
+                ++writer->pending;
             }
-            start();
         }
         wake.notifyAll();
+        return true;
     }
 
     void cancel(RecordWriter *writer)
     {
         std::unique_lock<std::mutex> lock(mutex);
         assertNotRunner();
-        writer->pending = {};
-        writer->pendingDone = {};
+        discardQueuedLocked(writer);
         finished.wait(lock, [writer] { return !writer->running; });
     }
 
+    bool discardQueued(RecordWriter *writer, bool stop)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (stop)
+            writer->stopped = true;
+        discardQueuedLocked(writer);
+        return !writer->running;
+    }
+
+private:
+    void discardQueuedLocked(RecordWriter *writer)
+    {
+        queue.erase(std::remove_if(queue.begin(), queue.end(),
+                                   [writer](const Job &job) { return job.owner == writer; }),
+                    queue.end());
+        writer->pending = 0;
+        finished.notifyAll();
+    }
+
+public:
     bool flush(RecordWriter *writer, int milliseconds)
     {
         std::unique_lock<std::mutex> lock(mutex);
@@ -161,7 +267,21 @@ public:
         return !writer->running && !writer->pending;
     }
 
+    bool working()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return busy || !queue.empty() || !calls.empty();
+    }
+
 private:
+    struct Job
+    {
+        RecordWriter *owner;
+        RecordWriter::Write write;
+        RecordWriter::Done done;
+        std::chrono::steady_clock::time_point queuedAt;
+    };
+
     struct Call
     {
         const std::function<void()> &operation;
@@ -170,25 +290,31 @@ private:
     };
 
     // Called with the mutex held.
-    void start()
+    bool start(LaunchFailure launchFailure)
     {
-        if (started)
-            return;
-        started = true;
-        std::thread thread([this] { run(); });
-        runner = thread.get_id();
-        thread.detach();
+        if (worker.joinable())
+            return true;
+        try {
+#ifdef KOBALT_TEST_RECORD_WRITER
+            test::beforeWriterStart();
+#endif
+            worker = std::thread([this] { run(); });
+        } catch (const std::system_error &) {
+            if (launchFailure == LaunchFailure::Throw)
+                throw;
+            return false;
+        }
+        return true;
     }
 
     // A write or its callback that waits for the thread would wait for itself.
-    void assertNotRunner() const { assert(!started || std::this_thread::get_id() != runner); }
+    void assertNotRunner() const { assert(std::this_thread::get_id() != worker.get_id()); }
 
     bool backgroundFirst() const
     {
         if (queue.empty())
             return false;
-        return calls.empty()
-                || std::chrono::steady_clock::now() - queue.front()->queuedAt >= backgroundLimit;
+        return calls.empty() || queueTime() - queue.front().queuedAt >= backgroundLimit;
     }
 
     void run()
@@ -212,18 +338,10 @@ private:
                 finished.notifyAll();
                 continue;
             }
-            auto *writer = queue.front();
+            auto job = std::move(queue.front());
             queue.pop_front();
-            writer->queued = false;
-            // A cancelled writer stays queued without a write.
-            if (!writer->pending) {
-                finished.notifyAll();
-                continue;
-            }
-            auto write = std::move(writer->pending);
-            auto done = std::move(writer->pendingDone);
-            writer->pending = {};
-            writer->pendingDone = {};
+            auto *writer = job.owner;
+            --writer->pending;
             writer->running = busy = true;
             lock.unlock();
             // The writer cannot be destroyed while `running` is set. A write
@@ -232,13 +350,13 @@ private:
             {
                 DiagnosticOperation operation("background-profile-write");
                 try {
-                    saved = write();
+                    saved = job.write();
                 } catch (...) {
                 }
             }
             try {
-                if (done)
-                    done(saved);
+                if (job.done)
+                    job.done(saved);
             } catch (...) {
             }
             lock.lock();
@@ -251,13 +369,14 @@ private:
 
     std::mutex mutex;
     Condition wake, finished;
-    std::deque<RecordWriter *> queue;
+    std::deque<Job> queue;
     std::deque<Call *> calls;
-    bool started = false, busy = false;
-    std::thread::id runner;
+    bool busy = false;
+    // The process-lifetime singleton keeps the worker joinable.
+    std::thread worker;
 };
 
-RecordWriter::RecordWriter() = default;
+RecordWriter::RecordWriter(Delivery delivery) : delivery(delivery) { }
 
 RecordWriter::~RecordWriter()
 {
@@ -267,7 +386,14 @@ RecordWriter::~RecordWriter()
 
 void RecordWriter::post(Write write, Done done)
 {
-    WriterThread::instance().post(this, std::move(write), std::move(done));
+    WriterThread::instance().post(this, std::move(write), std::move(done),
+                                  WriterThread::LaunchFailure::Throw);
+}
+
+bool RecordWriter::tryPost(Write write)
+{
+    return WriterThread::instance().post(this, std::move(write), {},
+                                         WriterThread::LaunchFailure::Report);
 }
 
 void RecordWriter::cancel()
@@ -276,12 +402,23 @@ void RecordWriter::cancel()
     WriterThread::instance().cancel(this);
 }
 
+bool RecordWriter::discardQueued()
+{
+    return WriterThread::instance().discardQueued(this, true);
+}
+
+bool RecordWriter::discardPending()
+{
+    return WriterThread::instance().discardQueued(this, false);
+}
+
 bool RecordWriter::writeNow(Write write)
 {
     mainthread::BlockingOperation blockingOperation("record-writer-write");
     bool saved = false;
-    WriterThread::instance().post(this, std::move(write),
-                                  [&saved](bool result) { saved = result; });
+    WriterThread::instance().post(
+            this, std::move(write), [&saved](bool result) { saved = result; },
+            WriterThread::LaunchFailure::Throw);
     WriterThread::instance().flush(this, -1);
     return saved;
 }
@@ -297,9 +434,19 @@ bool RecordWriter::idle() const
     return WriterThread::instance().idle(this);
 }
 
+bool tryStartWriterThread()
+{
+    return WriterThread::instance().tryStart();
+}
+
 void runOnWriterThread(const std::function<void()> &operation)
 {
-    WriterThread::instance().call(operation);
+    WriterThread::instance().call(operation, WriterThread::LaunchFailure::Throw);
+}
+
+bool tryRunOnWriterThread(const std::function<void()> &operation)
+{
+    return WriterThread::instance().call(operation, WriterThread::LaunchFailure::Report);
 }
 
 bool onWriterThread()
@@ -307,8 +454,13 @@ bool onWriterThread()
     return WriterThread::instance().current();
 }
 
-void drainWriterThread()
+bool drainWriterThread(const std::function<void()> &whenUnstarted)
 {
-    WriterThread::instance().drain();
+    return WriterThread::instance().drain(whenUnstarted);
+}
+
+bool writerBusy()
+{
+    return WriterThread::instance().working();
 }
 } // namespace kobalt::storage

@@ -14,6 +14,9 @@ public:
 
     virtual bool hasAutomaticBrightness() const { return false; }
 
+    // The automatic option follows the host's policy instead of a reader-owned sensor.
+    virtual bool hasSystemBrightness() const { return false; }
+
     virtual bool automaticBrightness() const { return false; }
 
     virtual bool setAutomaticBrightness(bool) { return false; }
@@ -23,6 +26,8 @@ public:
     virtual int warmthMinimum() const = 0;
     virtual int warmthMaximum() const = 0;
     virtual int warmthStep() const = 0;
+
+    virtual bool hasFineWarmthAdjustment() const { return false; }
 
     virtual bool hasAutomaticWarmth() const { return hasWarmth(); }
 

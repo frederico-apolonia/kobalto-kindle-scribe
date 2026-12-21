@@ -2,201 +2,293 @@
 #include "support/qt_compat.h"
 #include "support/strings.h"
 #include "reader_session.h"
+#include "reader_query.h"
 #include "opening_job.h"
-#include "sync/kosync.h"
-#include "engine/crengine/engine_worker.h"
-#include "render/highlight_paint.h"
-#include "appearance_settings.h"
-#include "engine/crengine/engine_activity.h"
+#include "render_layout.h"
+#include "background_diagnostic.h"
+#include "engine/engine_worker.h"
+#include "render/page_content.h"
+#include "render/preview_paint.h"
+#include "settings/preferences.h"
+#include "settings/typography.h"
+#include "style_sample.h"
+#include "engine/engine_activity.h"
 #include "support/diagnostics.h"
 #include <QElapsedTimer>
 #include "publication/publication.h"
-#include "publication/layout_compatibility.h"
-#include "storage/layout_cache.h"
 #include "storage/sleep_snapshot.h"
+#include "storage/preview_store.h"
+#include "support/main_thread.h"
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include "rendering_mode.h"
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QFontInfo>
 #include <QCryptographicHash>
-#include <QCoreApplication>
 #include <QPointer>
-#include <QThread>
+#include <QRegion>
 #include <QTimer>
+#include <algorithm>
 #include <utility>
 
 namespace kobalt {
 namespace {
-struct DocumentDeleter
+// Ticks on the same scale as ReaderSession::mainProgress(), measured in a
+// layout of the whole book so they match the page that the reader adopts.
+// An estimate would put several chapters of one spine item on its first
+// page and move them later.
+QVector<double> wholeBookTicks(Engine &engine, const QString &first, const QString &after,
+                               bool deferred, const std::function<bool()> &current)
 {
-    void operator()(EngineDocument *value) const
-    {
-        EngineJob job;
-        delete value;
+    // The main text marks, not their resolved positions: those differ
+    // between a chapter and the whole book.
+    const auto range =
+            QString::fromUtf8(QJsonDocument(engine.mainTextMarks).toJson(QJsonDocument::Compact));
+    const int total = engine.wholeBookPageCount();
+    // Each tick cuts a 4-pixel gap in the bar, so the bar's width sets how
+    // many it can hold: one every 12 design pixels on average keeps two
+    // thirds of the bar.
+    const int maxTicks = engine.viewport().width() / qMax(1, readingPixels(12));
+    // Ticks measured for this layout and these marks do not change, unless
+    // an older, larger limit allowed them. While the marks wait for their
+    // source, `first` and `after` are not theirs.
+    QVector<double> saved;
+    const bool known = engine.savedWholeBookTicks(range, &saved) && saved.size() <= maxTicks;
+    if (known || total <= 0 || deferred)
+        return known ? saved : QVector<double>{};
+    int firstPage = 0, lastPage = total - 1;
+    if (!first.isEmpty() || !after.isEmpty()) {
+        const auto bounds = engine.wholeBookPages({ first, after }, current, true);
+        if (!first.isEmpty() && bounds.value(0) > 0)
+            firstPage = qBound(0, bounds.value(0) - 1, total - 1);
+        if (!after.isEmpty() && bounds.value(1) > 0)
+            lastPage = qBound(firstPage, qMax(bounds.value(0), bounds.value(1)) - 1, total - 1);
     }
-};
-
+    const int mainPages = lastPage - firstPage + 1;
+    // The shallowest level of the contents with three chapter starts inside
+    // the main text, between its first and last page, or else the level with
+    // the most that the bar can hold. Some books put their chapters
+    // under a part or a half-title, beside front and back matter.
+    const auto chapters = engine.wholeBookChapters();
+    int deepest = 0;
+    for (const auto &chapter : chapters)
+        deepest = qMax(deepest, chapter.depth);
+    QVector<double> ticks;
+    for (int depth = 0; depth <= deepest && ticks.size() < 3; ++depth) {
+        QStringList positions;
+        for (const auto &chapter : chapters)
+            if (chapter.depth == depth && !chapter.position.isEmpty())
+                positions.append(chapter.position);
+        const auto pages = engine.wholeBookPages(positions, current);
+        if (pages.size() != positions.size())
+            return {};
+        QVector<double> level;
+        for (const int page : pages) {
+            const int main = page - 1 - firstPage;
+            // The bar's ends need no tick. Rounded as the saved record keeps
+            // them, so a measured tick equals the saved one and nothing
+            // repaints.
+            if (page > 0 && main > 0 && main < mainPages - 1)
+                level.append(std::round(pageProgressFraction(main, mainPages) * 1000000) / 1000000);
+        }
+        // Deeper levels than one with too many ticks would only show part of
+        // the book, so the search ends there.
+        if (level.size() > maxTicks)
+            break;
+        if (level.size() > ticks.size())
+            ticks = level;
+    }
+    engine.rememberWholeBookTicks(ticks, range);
+    return ticks;
+}
 } // namespace
 
-void captureChapters(ReaderFrame &result, EngineDocument &engine)
+void captureChapters(ReaderFrame &result, Engine &engine, const std::function<bool()> &current)
 {
     const auto chapter = engine.chapterProgress();
     result.state["chapter_title"] = chapter.title;
     result.state["chapter_page"] = chapter.page;
     result.state["chapter_pages"] = chapter.pages;
+    result.printedPages = engine.printedPages();
+    result.landmarks = engine.landmarks();
     result.chapters = engine.chapters();
     result.chapterGraph = engine.chapterGraph();
     result.totalWords = engine.totalWords();
     result.contentsSelection = engine.chapterSelection(result.chapters);
     result.graphSelection = engine.chapterSelection(result.chapterGraph);
-}
-
-namespace {
-// Counts one neighbour job from the moment it is queued until it ends.
-class NeighbourJob
-{
-public:
-    explicit NeighbourJob(std::shared_ptr<std::atomic_int> count) : count(std::move(count))
-    {
-        ++*this->count;
+    if (engine.partOfBook()) {
+        const auto bookPages = [&engine, &current](QVector<ChapterLink> &links) {
+            QStringList positions;
+            for (const auto &link : links)
+                positions.append(link.position);
+            const auto pages = engine.bookPages(positions, current);
+            for (int i = 0; i < links.size(); ++i)
+                links[i].page = pages.value(i, 0) > 0 ? pages[i] - 1 : -1;
+        };
+        bookPages(result.chapters);
+        // Word counts often add weights to the same destinations. Native
+        // contents can differ, so compare the positions in order first.
+        const auto &contents = result.chapters;
+        auto &graph = result.chapterGraph;
+        if (contents.size() == graph.size()
+            && std::equal(contents.cbegin(), contents.cend(), graph.cbegin(),
+                          [](const ChapterLink &a, const ChapterLink &b) {
+                              return a.position == b.position;
+                          })) {
+            for (int i = 0; i < graph.size(); ++i)
+                graph[i].page = contents[i].page;
+        } else {
+            bookPages(graph);
+        }
     }
-
-    ~NeighbourJob() { --*count; }
-
-    NeighbourJob(const NeighbourJob &) = delete;
-    NeighbourJob &operator=(const NeighbourJob &) = delete;
-
-private:
-    std::shared_ptr<std::atomic_int> count;
-};
-
-// Draws the pages beside the current one, so the next turn finds its image in
-// the cache. `direction` is the turn that led here; the page further that way
-// is the likelier next one and goes first. Stops when `current` reports a newer
-// request, because that request's page matters more than a page nobody asked for.
-void prepareNeighbours(EngineDocument &engine, int direction, const std::function<bool()> &current)
-{
-    for (const int step : { direction < 0 ? -1 : 1, direction < 0 ? 1 : -1 }) {
-        if (current && !current())
-            return;
-        engineActivity().checkpoint();
-        const int target = engine.turnTarget(engine.page(), step);
-        if (target == engine.page())
+    // Foreground turns must not restart a scan that they just interrupted.
+    if (engine.mainTextScanPending()) {
+        result.state["book_fraction"] = engine.bookFraction();
+        result.state["slice_start"] = engine.pageStart(0);
+        return;
+    }
+    auto hints = engine.mainTextHints(true);
+    const auto record = engine.mainTextHintRecord();
+    if (!record.isEmpty())
+        result.state["main_text_hints"] = record;
+    bool deferred = false;
+    if (!engine.validMainTextRange(hints.first, hints.second, &deferred))
+        hints.second.clear();
+    QString first = hints.first, after = hints.second;
+    auto marks = engine.mainTextMarks;
+    for (bool start : { true, false }) {
+        const auto key = start ? "start" : "end";
+        auto mark = marks.value(key).toObject();
+        if (mark.isEmpty())
             continue;
-        engine.image(target);
-        engine.prepareDamage(engine.page(), target);
-    }
-}
-
-ReaderMarkupFrame captureFrameMarkup(EngineDocument &engine, const ReaderMarkupRequest &request,
-                                     quint64 generation, qint64 imageKey)
-{
-    ReaderMarkupFrame result;
-    result.request = request;
-    result.generation = generation;
-    result.imageKey = imageKey;
-    if (request.saved.isEmpty() && request.draftStart.isEmpty()) {
-        return result;
-    }
-    QVector<QPair<QString, QString>> ranges;
-    ranges.reserve(request.saved.size());
-    for (const auto &range : request.saved) {
-        ranges.append(qMakePair(range.start, range.end));
-    }
-    // Only intersecting source ranges reach segment or caret geometry. A book
-    // with marks elsewhere keeps the unmarked destination's geometry fast path.
-    const auto visible = engine.visibleRanges(ranges);
-    int remaining = 65536;
-    // A moving draft does not change the saved-range index. Give its geometry
-    // the budget first so overlapping saved marks cannot hide the selection.
-    if (!request.draftStart.isEmpty()
-        && engine.rangeVisible(request.draftStart, request.draftEnd)) {
-        engineActivity().checkpoint();
-        ++result.resolvedRanges;
-        result.draft = engine.annotationGeometry(request.draftStart, request.draftEnd);
-        if (result.draft.rectangles.size() > remaining) {
-            result.draft.rectangles.resize(remaining);
+        if (!mark.contains("anchor")) {
+            const int i = mark.value("index").toInt(-1);
+            if (i < 0 || i >= result.chapters.size())
+                continue;
+            const auto &link = result.chapters[i];
+            if (link.title != mark.value("title").toString() || link.position.isEmpty())
+                continue;
+            // An unloaded spine item can have one placeholder for several TOC entries.
+            // Resolve the selected entry against the source before retaining its anchor.
+            const auto anchor = start
+                    ? engine.chapterBoundaryPosition(result.chapters, i, &deferred)
+                    : engine.afterChapter(result.chapters, i, &deferred);
+            if (anchor.isNull() || (start && anchor.isEmpty())) {
+                marks.remove(key);
+                continue;
+            }
+            mark["anchor"] = anchor;
+            marks[key] = mark;
         }
-        remaining -= result.draft.rectangles.size();
+        // An empty exclusive end explicitly includes the last spine item.
+        (start ? first : after) = mark.value("anchor").toString();
     }
-    for (const int index : visible) {
-        engineActivity().checkpoint();
-        if (remaining <= 0) {
-            break;
+    // Older versions allowed crossed marks. Restore the offending side to its
+    // publication default before computing words or pages, including on reopen.
+    if (!engine.validMainTextRange(first, after, &deferred)) {
+        if (marks.contains("end")) {
+            marks.remove("end");
+            after = hints.second;
         }
-        ++result.resolvedRanges;
-        const auto &range = request.saved[index];
-        auto rectangles = engine.rangeRects(range.start, range.end);
-        if (rectangles.size() > remaining) {
-            rectangles.resize(remaining);
+        if (!engine.validMainTextRange(first, after, &deferred) && marks.contains("start")) {
+            marks.remove("start");
+            first = hints.first;
         }
-        remaining -= rectangles.size();
-        result.saved.append({ std::move(rectangles), range.color, range.style });
+        if (!engine.validMainTextRange(first, after, &deferred))
+            after.clear();
     }
-    return result;
-}
-
-} // namespace
-
-// `neighbours` is false when the caller hands the frame to the screen first
-// and prepares the neighbour pages afterwards.
-ReaderFrame capture(EngineDocument &engine, const PositionCodec &positions, bool neighbours,
-                    const ReaderMarkupRequest &markup, quint64 markupGeneration)
-{
-    engineActivity().checkpoint();
-    ReaderFrame result;
-    result.image = engine.image(engine.page());
-    result.markup = captureFrameMarkup(engine, markup, markupGeneration, result.image.cacheKey());
-    result.links = engine.pageLinks();
-    result.state = engine.state();
-    result.nativePosition = engine.platformPosition(positions, &result.nativePositionError);
-    captureChapters(result, engine);
-    result.state["page"] = engine.page();
-    result.state["pages"] = engine.pages();
-    result.state["next_page"] = engine.turnTarget(engine.page(), 1);
-    result.state["text_font_face"] = engine.textFontFace();
-    result.state["embedded_font_count"] = engine.embeddedFontCount();
-    result.title = engine.title();
-    result.fonts = engine.fontFaces();
-    result.fontCatalog = engine.fontCatalog();
-    engineActivity().checkpoint();
-    if (neighbours) {
-        prepareNeighbours(engine, 1, {});
-        engineActivity().checkpoint();
+    if (deferred) {
+        // Keep the original marks until the necessary source fragments can be read.
+        first = hints.first;
+        after = hints.second;
+    } else
+        engine.mainTextMarks = marks;
+    result.state["main_text_marks"] = engine.mainTextMarks;
+    const double fraction = engine.bookFraction();
+    const auto rough = fraction >= 0 ? engine.roughPages() : Engine::RoughPages{};
+    const bool wholeBookReady = fraction >= 0 && engine.fullDocumentReady();
+    result.mainTextPagesEstimated = false;
+    QVector<int> bounds;
+    if (!first.isEmpty() || !after.isEmpty()) {
+        const QStringList positions{ first, after };
+        // Once the chapter shows the exact whole-book page, measure its main-text
+        // offset and total in the same layout.
+        if (rough.pages > 0 && !rough.pagesEstimated) {
+            bounds = wholeBookReady ? engine.wholeBookPages(positions, current, true)
+                                    : engine.countedSpineBoundaryPages(first, after);
+        }
+        if (bounds.size() != positions.size() || (!first.isEmpty() && bounds[0] <= 0)
+            || (!after.isEmpty() && bounds[1] <= 0)) {
+            // A saved page map can know the whole total before the full layout
+            // is ready to place the main-text anchors on their exact pages.
+            result.mainTextPagesEstimated = fraction >= 0;
+            auto chapterBounds = engine.bookPages(positions, current, true);
+            for (int i = 0; i < qMin(bounds.size(), chapterBounds.size()); ++i) {
+                if (bounds[i] > 0)
+                    chapterBounds[i] = bounds[i];
+            }
+            if (!chapterBounds.isEmpty())
+                bounds = std::move(chapterBounds);
+        }
     }
-    result.state["cached_pages"] = engine.cachedPages();
-    result.resources = engine.resourceStats();
-    result.error = engine.resourceError();
-    return result;
+    const int firstPage = first.isEmpty() ? -1 : bounds.value(0, -1);
+    int lastPage = after.isEmpty() ? -1 : bounds.value(1, -1);
+    // A short interval can round to a single estimated page. Keep its source anchors.
+    if (lastPage > 0)
+        lastPage = qMax(firstPage, lastPage);
+    result.state["main_text_bounded"] =
+            !first.isEmpty() || !after.isEmpty() || !engine.mainTextMarks.isEmpty();
+    result.mainWordRange = engine.mainWordRange(first, after, current);
+    // The whole book is shown at a later turn. It does this work now, on the
+    // background capture that follows its preparation. Only a capture that
+    // can stop for the reader does it: a turn must not walk the whole book.
+    if (engine.partOfBook() && current)
+        engine.prepareWholeBookText(first, after, current);
+    result.state["main_text_first"] = firstPage;
+    result.state["main_text_last"] = lastPage;
+    result.chapterTicks = wholeBookTicks(engine, first, after, deferred, current);
+    if (fraction >= 0) {
+        result.chapterPageCount = engine.chapterPageCount(current);
+        result.state["book_fraction"] = fraction;
+        result.state["whole_book_failed"] = engine.fullDocumentFailed();
+        result.state["whole_book_memory_limited"] = engine.fullDocumentMemoryLimited();
+        result.state["whole_book_cached"] = engine.wholeBookCached();
+        result.state["whole_book_ready"] = wholeBookReady;
+        result.state["slice_start"] = engine.pageStart(0);
+        result.state["rough_page"] = rough.page;
+        result.state["rough_pages"] = rough.pages;
+        result.state["rough_item_page"] = rough.itemPage;
+        result.state["rough_item_pages"] = rough.itemPages;
+        result.state["rough_pages_estimated"] = rough.pagesEstimated;
+        result.state["rough_item_pages_estimated"] = rough.itemPagesEstimated;
+    }
 }
 
 ReaderSession::ReaderSession(EngineFontInputs fonts, QString placeholderFamily)
-    : fonts_(std::move(fonts)), placeholderFamily_(std::move(placeholderFamily))
+    : fonts_(std::move(fonts)),
+      placeholderFamily_(std::move(placeholderFamily)),
+      scheduler(*this, fonts_)
 {
-    const auto worker = engineWorkerState();
-    engine_ = std::shared_ptr<EngineDocument>(
-            new EngineDocument(fonts_), [worker](EngineDocument *value) {
-                // Session owners live on the GUI thread; queued jobs own the other
-                // references. After the GUI has joined the worker, it can destroy a
-                // retained document directly without touching either deleted Qt object.
-                // While the worker runs, release stays on that thread. Owning the
-                // queued value also releases it if shutdown discards the pending call.
-                if (worker->stopped.load() || QThread::currentThread() == worker->thread) {
-                    DocumentDeleter{}(value);
-                    return;
-                }
-                auto release =
-                        std::make_shared<std::unique_ptr<EngineDocument, DocumentDeleter>>(value);
-                kobalt::qt::invoke(
-                        worker->object, [release] { release->reset(); }, Qt::QueuedConnection);
-            });
 }
 
-ReaderSession::ReaderSession(std::shared_ptr<EngineDocument> retainedEngine,
-                             QString placeholderFamily)
+ReaderSession::ReaderSession(std::shared_ptr<Engine> retainedEngine, QString placeholderFamily)
     : fonts_(retainedEngine->fontInputs()),
       placeholderFamily_(std::move(placeholderFamily)),
-      engine_(std::move(retainedEngine))
+      scheduler(*this, std::move(retainedEngine))
 {
+}
+
+void ReaderSession::prepareFonts()
+{
+    EngineScheduler::enqueue([engine = scheduler.engine()] {
+        EngineJob activity;
+        QElapsedTimer timer;
+        timer.start();
+        engine->prepareLayoutFonts();
+        diagnostic("reader-fonts-prepared", { { "elapsed_ms", double(timer.elapsed()) } });
+    });
 }
 
 std::unique_ptr<ReaderSession> ReaderSession::retained()
@@ -206,8 +298,7 @@ std::unique_ptr<ReaderSession> ReaderSession::retained()
     // Stop background image work before queuing eviction. The existing close
     // barrier drains this job before it releases Nickel's publication service.
     retiring = true;
-    ++revision;
-    newest->store(revision);
+    scheduler.advance();
     cancelSearch();
     frame.image = {};
     frame.markup = {};
@@ -217,10 +308,9 @@ std::unique_ptr<ReaderSession> ReaderSession::retained()
     frame.resources["allocated_bytes"] = 0;
     frame.resources["pending_images"] = 0;
     frame.resources["ready_images"] = 0;
-    auto retained = std::unique_ptr<ReaderSession>(new ReaderSession(engine_, placeholderFamily_));
+    auto retained = std::unique_ptr<ReaderSession>(
+            new ReaderSession(scheduler.engine(), placeholderFamily_));
     retained->frame = frame;
-    retained->formattingWarning_ = formattingWarning_;
-    retained->formattingDetails_ = formattingDetails_;
     retained->documentAuthor = documentAuthor;
     retained->documentCover = documentCover;
     retained->frame.turnDirection = 0;
@@ -228,386 +318,228 @@ std::unique_ptr<ReaderSession> ReaderSession::retained()
     retained->syncDigest_ = syncDigest_;
     retained->syncFilenameDigest_ = syncFilenameDigest_;
     retained->syncFilename_ = syncFilename_;
+    retained->sourceTitle_ = sourceTitle_;
     retained->desired = desired;
+    retained->desiredChapterMode = desiredChapterMode;
     retained->temporaryAppearance = temporaryAppearance;
     retained->originalAppearance = originalAppearance;
     retained->desiredSize = desiredSize;
-    retained->lease_ = lease_;
+    retained->screenSize = screenSize;
+    retained->scheduler.borrowSource(scheduler);
     retained->identity_ = identity_;
     retained->positions_ = positions_;
     cancelSource();
-    const auto engine = engine_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine] {
-                EngineJob activity;
-                engine->releaseImages();
-                diagnostic("retained-images-released",
-                           { { "cached_pages", engine->cachedPages() },
-                             { "resource_cache", engine->resourceStats() } });
-                // Keep the parsed book and its pages for the next opening. The reader
-                // has closed, so this write delays no page.
-                QElapsedTimer timer;
-                timer.start();
-                const bool saved = engine->saveDocumentCache();
-                diagnostic("document-cache-save",
-                           { { "saved", saved }, { "elapsed_ms", double(timer.elapsed()) } });
-            },
-            Qt::QueuedConnection);
+    const auto engine = scheduler.engine();
+    EngineScheduler::enqueue([engine] {
+        EngineJob activity;
+        engine->releaseRetired();
+        // The next lease cannot use these documents. Free them while the
+        // host returns to the library, before another open can need the worker.
+        {
+            DiagnosticOperation release("retained-layout-release");
+            engine->dropSideDocuments();
+        }
+        engine->releaseImages(true);
+        diagnostic("retained-images-released",
+                   { { "cached_pages", engine->cachedPages() },
+                     { "resource_cache", engine->resourceStats() } });
+        // Keep the parsed book and its pages for the next opening. The reader
+        // has closed, so this write delays no page.
+        QElapsedTimer timer;
+        timer.start();
+        const bool saved = engine->saveDocumentCache();
+        diagnostic("document-cache-save",
+                   { { "saved", saved }, { "elapsed_ms", double(timer.elapsed()) } });
+    });
     return retained;
+}
+
+void ReaderSession::evictDocumentCache(bool allBooks, const QString &documentCache,
+                                       const QString &previews)
+{
+    retiring = true;
+    scheduler.advance();
+    cancelSearch();
+    cancelSource();
+    const auto engine = scheduler.engine();
+    EngineScheduler::enqueue([engine, allBooks, documentCache, previews] {
+        EngineJob activity;
+        mainthread::blocking("document-cache-evict");
+        bool removed = engine->removeDocumentCache(allBooks);
+        // A book that opened without the cache has no folder of its own.
+        if (allBooks && !removed && !documentCache.isEmpty()) {
+            const QFileInfo folder(documentCache);
+            removed = folder.isSymLink() ? QFile::remove(documentCache)
+                                         : QDir(documentCache).removeRecursively();
+        }
+        const bool tiles = !allBooks || previews.isEmpty() || storage::removePreviewFiles(previews);
+        diagnostic("document-cache-evicted",
+                   { { "all_books", allBooks },
+                     { "removed", removed },
+                     { "previews_removed", tiles } },
+                   DiagnosticSeverity::Warning);
+    });
 }
 
 void ReaderSession::cancelSource()
 {
-    layoutReady_ = false;
-    newestLayout->fetch_add(1);
-    cancelSearch();
-    cancelPagePreview();
-    cancelPendingTurn();
-    if (lease_)
-        lease_->cancel();
-    clearRenderProgress();
+    scheduler.endSource(SourceLease::End::Cancelled);
 }
 
 void ReaderSession::revokeSource()
 {
-    layoutReady_ = false;
-    newestLayout->fetch_add(1);
-    cancelSearch();
-    cancelPagePreview();
-    cancelPendingTurn();
-    if (lease_)
-        lease_->revoke();
-    clearRenderProgress();
+    scheduler.endSource(SourceLease::End::Revoked);
 }
 
 void ReaderSession::drain(std::function<void()> finished)
 {
-    kobalt::qt::invoke(
-            engineWorker(),
-            [finished] { kobalt::qt::invoke(qApp, finished, Qt::QueuedConnection); },
-            Qt::QueuedConnection);
+    EngineScheduler::drain(std::move(finished));
 }
 
 void ReaderSession::open(OpenRequest request, std::function<void(OpeningResult)> finished,
                          OpeningProgress progress, std::function<void(QImage)> coverReady,
                          std::function<void()> reusing)
 {
-    syncDigest_.clear();
-    syncFilename_ = QFileInfo(request.syncFilename.isNull() ? request.path : request.syncFilename)
-                            .fileName();
-    syncFilenameDigest_ = kosync::filenameDigest(syncFilename_);
-    if (ownsLease_)
-        cancelSource();
-    ++revision;
-    layoutReady_ = false;
-    newestLayout->fetch_add(1);
-    newest->store(revision);
-    cancelSearch();
-    lease_ = request.lease;
-    ownsLease_ = true;
-    positions_ = request.positions;
-    const auto positions = positions_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
-    const auto lease = lease_;
-    const auto path = std::move(request.path), identity = std::move(request.identity);
-    const auto size = request.size;
-    const bool restartAtStart = request.restartAtStart;
-    auto saved = std::move(request.saved);
-    temporaryAppearance = request.temporaryAppearance;
-    auto original = request.originalAppearance;
-    appearance::migrateLineSpacing(original);
-    originalAppearance = appearance::SavedInput(original);
-    const auto pinnedAppearance = temporaryAppearance;
-    const auto appearanceDefaults = std::move(request.appearanceDefaults);
-    const auto nativeLocation = std::move(request.platformLocation),
-               layoutCachePath = std::move(request.layoutCachePath);
-    const auto documentCachePath = std::move(request.documentCachePath);
-    const auto userStyleSheetPath = std::move(request.userStyleSheetPath);
-    const auto coverPath = std::move(request.coverImagePath);
-    const auto factory = std::move(request.resources);
-    running = true;
-    retiring = false;
-    loadingImage = false;
-    preview_ = false;
-    desiredSize = size;
-    destination.clear();
-    pageDelta = 0;
-    pageTarget = -1;
-    turning = false;
-    pendingTurn = 0;
-    QPointer<ReaderSession> guard(this);
-    auto engine = engine_;
-    // A failed open may still have inspected this archive and recorded its
-    // fingerprint. It is not a retained readable document, even on this facade.
-    const auto retainedHash =
-            openingResult_.ready() && frame.error.isEmpty() && identity_ == identity ? fingerprint
-                                                                                     : QByteArray();
-    const auto retainedSettings = frame.state;
-    const bool retainedWarning = formattingWarning_;
-    const auto retainedDetails = formattingDetails_;
-    formattingDetails_ = {};
-    formattingWarning_ = false;
-    const auto systemFont = placeholderFamily_;
-    const auto latest = newest;
-    const auto job = revision;
-    const auto neighbourCount = neighbourJobs;
-    const auto notifyReuse = [guard, lease, job, reusing] {
-        if (reusing)
-            kobalt::qt::invoke(
-                    qApp,
-                    [guard, lease, job, reusing] {
-                        if (guard && guard->revision == job && lease && !lease->revoked())
-                            reusing();
-                    },
-                    Qt::QueuedConnection);
-    };
-    auto report = [guard, progress, lease, job](OpeningStage stage, int percent) {
-        if (!progress)
-            return;
-        kobalt::qt::invoke(
-                qApp,
-                [guard, progress, stage, percent, lease, job] {
-                    if (guard && guard->revision == job && lease && !lease->revoked())
-                        progress(stage, percent);
-                },
-                Qt::QueuedConnection);
-    };
-    const auto current = [latest, job, lease] {
-        return latest->load() == job && lease && !lease->revoked();
-    };
-    OpeningJob opening;
-    opening.engine = engine;
-    opening.path = path;
-    opening.size = size;
-    opening.saved = std::move(saved);
-    opening.nativeLocation = nativeLocation;
-    opening.lease = lease;
-    opening.factory = factory;
-    opening.positions = positions;
-    opening.systemFont = systemFont;
-    opening.layoutCachePath = layoutCachePath;
-    opening.documentCachePath = documentCachePath;
-    opening.userStyleSheetPath = userStyleSheetPath;
-    opening.customPinsPath = request.customPinsPath;
-    opening.dictionariesPath = request.dictionariesPath;
-    opening.coverPath = coverPath;
-    opening.pinnedAppearance = pinnedAppearance;
-    opening.appearanceDefaults = appearanceDefaults;
-    opening.restartAtStart = restartAtStart;
-    opening.markup = markup;
-    opening.markupGeneration = markupGeneration;
-    opening.retainedHash = retainedHash;
-    opening.retainedSettings = retainedSettings;
-    opening.retainedWarning = retainedWarning;
-    opening.retainedDetails = retainedDetails;
-    opening.progress = report;
-    opening.notifyReuse = notifyReuse;
-    if (coverReady)
-        opening.coverReady = [guard, lease, job, coverReady](QImage image) {
-            kobalt::qt::invoke(
-                    qApp,
-                    [guard, lease, job, coverReady, image = std::move(image)]() mutable {
-                        if (guard && guard->revision == job && !lease->revoked())
-                            coverReady(std::move(image));
-                    },
-                    Qt::QueuedConnection);
-        };
-    opening.current = current;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, opening = std::move(opening), identity, finished, lease, job, current,
-             neighbourCount]() mutable {
-                EngineJob activity;
-                auto output = runOpening(opening);
-                const bool opened = output.outcome.ready();
-                // The session reports the opening done before this job draws the
-                // pages beside the first one. Count that from before the report.
-                std::unique_ptr<NeighbourJob> neighbours;
-                if (opened)
-                    neighbours = std::make_unique<NeighbourJob>(neighbourCount);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, result = std::move(output.frame), outcome = output.outcome,
-                         digest = output.digest, syncDigest = output.syncDigest, identity,
-                         savedMatches = output.savedMatches, finished, lease, job,
-                         formattingWarning = output.formattingWarning,
-                         formattingDetails = output.formattingDetails,
-                         customPins = std::move(output.customPins)]() mutable {
-                            if (!guard) {
-                                return;
-                            }
-                            guard->completeFrameMarkup(
-                                    std::move(result), job, lease,
-                                    [guard, outcome, digest, syncDigest, identity, savedMatches,
-                                     finished, lease, job, formattingWarning, formattingDetails,
-                                     customPins](ReaderFrame result) mutable {
-                                        if (!guard || guard->revision != job
-                                            || guard->lease_ != lease)
-                                            return;
-                                        if (!lease || lease->revoked()) {
-                                            result = {};
-                                            outcome = OpeningResult::failed(
-                                                    lease
-                                                                    && lease->end()
-                                                                            == SourceLease::End::
-                                                                                    Revoked
-                                                            ? OpeningFailureKind::Revoked
-                                                            : OpeningFailureKind::Cancelled,
-                                                    strings::key("error.opening_interrupted"));
-                                        }
-                                        guard->documentAuthor = result.author;
-                                        guard->documentCover = result.cover;
-                                        guard->running = false;
-                                        guard->frame = result;
-                                        guard->openingResult_ = outcome;
-                                        guard->layoutReady_ = outcome.ready();
-                                        guard->customPins_ = outcome.ready()
-                                                ? customPins
-                                                : storage::CustomPins();
-                                        guard->formattingWarning_ =
-                                                outcome.ready() && formattingWarning;
-                                        guard->formattingDetails_ = guard->formattingWarning_
-                                                ? formattingDetails
-                                                : QJsonObject();
-                                        guard->desired = result.state;
-                                        guard->fingerprint = digest;
-                                        guard->syncDigest_ =
-                                                outcome.ready() ? syncDigest : QByteArray();
-                                        if (!outcome.ready()) {
-                                            guard->syncFilenameDigest_.clear();
-                                            guard->syncFilename_.clear();
-                                        }
-                                        guard->savedMatched = savedMatches;
-                                        guard->identity_ = identity;
-                                        finished(outcome);
-                                        if (guard) {
-                                            guard->startPendingSearch();
-                                            guard->loadImages();
-                                        }
-                                    });
-                        },
-                        Qt::QueuedConnection);
-                // Show the first page before drawing the pages beside it, as page turns do.
-                if (!opened || !current())
-                    return;
-                prepareNeighbours(*opening.engine, 1, current);
-                // The neighbour pages can find images that the first frame did not count.
-                const auto resources = opening.engine->resourceStats();
-                const auto cachedPages = opening.engine->cachedPages();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, resources, cachedPages, job] {
-                            if (!guard || guard->running || guard->revision != job)
-                                return;
-                            guard->frame.resources = resources;
-                            guard->frame.state["cached_pages"] = cachedPages;
-                            guard->loadImages();
-                            if (guard->idle && !guard->running && !guard->loadingImage)
-                                guard->idle();
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    adoptingFullDocument_ = false;
+    viewportEditPending_ = false;
+    openingPipeline.open(std::move(request), std::move(finished), std::move(progress),
+                         std::move(coverReady), std::move(reusing));
+}
+
+appearance::Patch ReaderSession::OpeningPreview::fontEdit() const
+{
+    const int choice = fontChoice.load();
+    if (choice > 0)
+        return appearance::Patch(qt::object({ { "font_pixels", choice } }));
+    if (choice < 0)
+        return appearance::Patch(qt::object({ { "font_face", faces.at(-1 - choice) } }));
+    return {};
 }
 
 void ReaderSession::openPreview(const ReaderSession &source, QSize size,
-                                std::function<void(QString)> finished)
+                                std::function<void(QString)> finished,
+                                std::function<void(ReaderSession &)> firstEdit)
 {
-    if (ownsLease_)
-        cancelSource();
-    ownsLease_ = false;
-    lease_ = source.lease_;
+    scheduler.borrowSource(source.scheduler);
+    screenSize = source.screenSize;
     positions_ = source.positions_;
-    markupRequest_ = source.markupRequest_;
-    markupGeneration_ = source.markupGeneration_;
+    usePublisherPageNumbers = source.usePublisherPageNumbers;
+    markupQueries.copyRequest(source.markupQueries);
     openingResult_ = {};
     layoutReady_ = false;
-    ++revision;
-    newestLayout->fetch_add(1);
-    newest->store(revision);
-    const auto job = revision;
-    const auto lease = lease_;
+    scheduler.beginPreview();
+    const auto job = scheduler.revision();
+    const auto lease = scheduler.lease();
     running = true;
     turning = false;
-    pendingTurn = 0;
+    cancelPendingTurn();
     preview_ = true;
+    const auto opening = std::make_shared<OpeningPreview>();
+    opening->size = size;
+    opening->faces = source.frame.fonts;
+    openingPreview_ = opening;
+    // A preview starts with the visible book's settings and font catalog.
+    // Edits can use them while the worker opens the isolated document.
+    frame.state = source.frame.state;
+    frame.fonts = source.frame.fonts;
+    frame.fontCatalog = source.frame.fontCatalog;
+    desired = frame.state;
+    desiredChapterMode = -1;
     desiredSize = size;
+    if (firstEdit)
+        firstEdit(*this);
     QPointer<ReaderSession> guard(this);
     const auto positions = positions_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
-    auto engine = engine_, book = source.engine_;
-    const auto latest = newest;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, engine, book, size, finished, lease, job, positions, latest, markup,
-             markupGeneration] {
-                EngineJob activity;
-                if (latest->load() != job) {
-                    return;
-                }
-                QElapsedTimer timer;
-                timer.start();
-                diagnostic("preview-start");
-                QString error;
-                ReaderFrame result;
-                if (!lease || lease->revoked())
-                    result.error = strings::get("error.opening_interrupted");
-                else if (!engine->openPreview(*book, size, &error))
-                    result.error = error;
-                else if (latest->load() != job) {
-                    return;
-                } else
-                    result = capture(*engine, positions, false, markup, markupGeneration);
-                diagnostic("preview-end",
-                           { { "elapsed_ms", double(timer.elapsed()) },
-                             { "failed", !result.error.isEmpty() } });
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, result = std::move(result), finished, lease, job]() mutable {
-                            if (!guard) {
-                                return;
-                            }
-                            guard->completeFrameMarkup(
-                                    std::move(result), job, lease,
-                                    [guard, finished, lease, job](ReaderFrame result) mutable {
-                                        if (!guard || guard->revision != job
-                                            || guard->lease_ != lease)
-                                            return;
-                                        if (!lease || lease->revoked()) {
-                                            result = {};
-                                            result.error =
-                                                    strings::get("error.opening_interrupted");
-                                        }
-                                        guard->running = false;
-                                        guard->frame = result;
-                                        guard->layoutReady_ = !result.image.isNull()
-                                                && result.state.value("pages").toInt() > 0;
-                                        guard->desired = result.state;
-                                        finished(result.error);
-                                        if (guard) {
-                                            guard->startPendingSearch();
-                                            guard->loadImages();
-                                        }
-                                    });
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    const auto markup = markupQueries.request();
+    const auto markupGeneration = markupQueries.generation();
+    auto engine = scheduler.engine(), book = source.scheduler.engine();
+    const auto latest = scheduler.frames();
+    EngineScheduler::enqueue([guard, engine, book, size, finished, lease, job, positions, latest,
+                              markup, markupGeneration, opening,
+                              printed = usePublisherPageNumbers] {
+        EngineJob activity;
+        if (latest->load() != job) {
+            return;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        diagnostic("preview-start");
+        QString error;
+        ReaderFrame result;
+        auto openedFont = opening->fontEdit();
+        const auto open = [&] {
+            if (engine->openPreview(*book, size, &error, openedFont))
+                return true;
+            if (openedFont.fields().isEmpty() || lease->revoked() || latest->load() != job)
+                return false;
+            // If the new layout cannot open at this passage, let the
+            // ordinary preview open first and apply the edit afterwards.
+            openedFont = {};
+            error.clear();
+            return engine->openPreview(*book, size, &error);
+        };
+        if (!lease || lease->revoked())
+            result.error = strings::get("error.opening_interrupted");
+        else if (!open())
+            result.error = error;
+        else if (latest->load() != job) {
+            diagnostic("preview-end",
+                       { { "elapsed_ms", double(timer.elapsed()) }, { "completed", false } },
+                       false);
+            return;
+        } else
+            result = capture(*engine, positions, false, markup, markupGeneration, printed);
+        diagnostic("preview-end",
+                   { { "elapsed_ms", double(timer.elapsed()) },
+                     { "failed", !result.error.isEmpty() } });
+        EngineScheduler::deliver([guard, result = std::move(result), finished, lease, job, size,
+                                  openedFont]() mutable {
+            if (!guard) {
+                return;
+            }
+            guard->completeFrameMarkup(
+                    std::move(result), job, lease,
+                    [guard, finished, lease, job, size, openedFont](ReaderFrame result) mutable {
+                        if (!guard || !guard->scheduler.matches(job, lease))
+                            return;
+                        if (!lease || lease->revoked()) {
+                            result = {};
+                            result.error = strings::get("error.opening_interrupted");
+                        }
+                        const auto requested = guard->requestedAppearance();
+                        const auto opened =
+                                guard->displayedAppearance().settings.edited(openedFont);
+                        const bool edited = requested != opened || guard->desiredSize != size;
+                        guard->openingPreview_.reset();
+                        guard->running = false;
+                        guard->frame = result;
+                        guard->layoutReady_ =
+                                !result.image.isNull() && result.state.value("pages").toInt() > 0;
+                        guard->desired = result.state;
+                        if (edited && guard->layoutReady_) {
+                            requested.replaceIn(guard->desired);
+                            guard->request(RequestKind::Reflow);
+                        }
+                        finished(result.error);
+                        if (guard) {
+                            guard->searchService.startPending();
+                            guard->loadImages();
+                        }
+                    });
+        });
+    });
 }
 
 bool ReaderSession::setVerticalMargins(int margin)
 {
     if (temporaryTypography())
         return false;
-    if (margin < 0 || margin > maximumMarginPixels())
+    if (margin < 0 || margin > readingPixels(marginLimit()))
         return false;
     if (margin != topMargin() || margin != bottomMargin()) {
         desired["top_margin_pixels"] = margin;
         desired["bottom_margin_pixels"] = margin;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
@@ -622,7 +554,63 @@ void ReaderSession::editAppearance(const appearance::Patch &patch, QSize size)
     requestAppearance(requestedAppearance().edited(patch), size);
 }
 
-void ReaderSession::requestAppearance(const appearance::Requested &settings, QSize size)
+void ReaderSession::showFullDocument(quint64 job)
+{
+    if (!scheduler.current(job))
+        return;
+    // A layout can finish after switching to Faster. Keep its time, but
+    // only Hybrid should adopt it on the next turn.
+    fullDocumentPending_ = renderingMode::countsInBackground();
+    // The layout took this long. The next turn shows it, maybe much later.
+    if (layoutReadyMilliseconds_ < 0 && layoutClock_.isValid())
+        layoutReadyMilliseconds_ = layoutClock_.elapsed();
+}
+
+void ReaderSession::setPublisherPageNumbers(bool enabled)
+{
+    if (usePublisherPageNumbers == enabled)
+        return;
+    usePublisherPageNumbers = enabled;
+    if (enabled && layoutReady_ && !frame.image.isNull() && !frame.printedPages.isEmpty())
+        request();
+}
+
+void ReaderSession::keepImagesAt(QStringList positions)
+{
+    const auto lease = scheduler.lease();
+    EngineScheduler::enqueue(
+            [engine = scheduler.engine(), lease, positions] {
+                EngineJob activity;
+                if (engine && lease && !lease->revoked())
+                    engine->keepImagesAt(positions);
+            },
+            Qt::AutoConnection);
+}
+
+// Return history stores source positions. Their print labels survive a reflow,
+// including one queued by the same settings change that enabled them.
+void ReaderSession::printedPageLabels(QStringList positions,
+                                      std::function<void(QHash<QString, QString>)> finished)
+{
+    const auto lease = scheduler.lease();
+    QPointer<ReaderSession> guard(this);
+    EngineScheduler::enqueue([guard, engine = scheduler.engine(), lease, positions, finished] {
+        EngineJob activity;
+        QHash<QString, QString> labels;
+        for (const auto &position : positions) {
+            if (!lease || lease->revoked())
+                return;
+            labels.insert(position, engine->printedPageLabel(position));
+        }
+        EngineScheduler::deliver([guard, lease, labels, finished] {
+            if (guard && guard->scheduler.active(lease))
+                finished(labels);
+        });
+    });
+}
+
+void ReaderSession::requestAppearance(const appearance::Requested &settings, QSize size,
+                                      int chapterMode, bool stripsChanged)
 {
     auto next = desired;
     if (temporaryTypography())
@@ -630,17 +618,54 @@ void ReaderSession::requestAppearance(const appearance::Requested &settings, QSi
     else
         settings.replaceIn(next);
     const bool resized = size.isValid() && size != desiredSize;
-    if (resized)
+    if (resized) {
+        // A strip edit can arrive with a rotation or be superseded by a resize.
+        if (stripsChanged)
+            viewportEditPending_ = true;
         desiredSize = size;
-    if (next != desired || resized) {
+    }
+    const int previousMode = desiredChapterMode >= 0
+            ? desiredChapterMode
+            : (frame.state.contains("book_fraction") ? 1 : 0);
+    if (chapterMode >= 0) {
+        // Switching back from Faster to Hybrid can reuse a prepared layout.
+        // A reflow below cancels the switch if the layout changes.
+        fullDocumentPending_ =
+                chapterMode == hybridChapterMode && frame.state.value("whole_book_ready").toBool();
+    }
+    // Hybrid rendering: another appearance or page size goes back to the
+    // chapter, which is quick, and the whole book follows in the background.
+    // The same appearance keeps what is shown. An automatic Hybrid edit
+    // requests chapter mode even when the last frame is still a chapter:
+    // the worker may have adopted the whole book before that frame arrives.
+    // A Text preview owns a single section. Reflow it in place; it has no
+    // whole-book layout to switch to or rebuild in the background.
+    if (preview_)
+        chapterMode = -1;
+    else if (chapterMode == hybridChapterMode
+             || (chapterMode < 0 && renderingMode::countsInBackground()))
+        chapterMode = next != desired || resized ? 1 : -1;
+    // A publisher page label refresh can start adopting the whole book in
+    // the same Settings save that selects Faster. The displayed chapter
+    // no longer tells us which layout the worker will return.
+    const bool modeChanged = chapterMode >= 0
+            && (chapterMode != previousMode
+                || (chapterMode == 1 && desiredChapterMode < 0 && adoptingFullDocument_));
+    if (next != desired || resized || modeChanged) {
+        if (chapterMode >= 0)
+            desiredChapterMode = chapterMode;
         const auto previousBionic = desired.value("bold_reading").toString("off");
         const auto nextBionic = next.value("bold_reading").toString("off");
         const auto reason = nextBionic != previousBionic
                 ? (nextBionic == "off" ? RenderReason::DisableBionic : RenderReason::EnableBionic)
                 : (next == desired && resized ? RenderReason::PageLayout
                                               : RenderReason::Appearance);
+        // Only the chapter mode changes: Hybrid shows the whole book that its
+        // build laid out.
+        const auto kind =
+                next == desired && !resized ? RequestKind::ModeChange : RequestKind::Reflow;
         desired = next;
-        request(true, reason);
+        request(kind, reason);
     }
 }
 
@@ -660,7 +685,7 @@ bool ReaderSession::style(int pixels, int spacing, const QString &face, int marg
     if (temporaryTypography())
         return false;
     if (pixels < minimumFontPixels() || pixels > maximumFontPixels() || spacing < 100
-        || spacing > maximumLineSpacing || margin < 0 || margin > maximumMarginPixels()
+        || spacing > maximumLineSpacing || margin < 0 || margin > readingPixels(marginLimit())
         || (!face.isEmpty() && !frame.fonts.contains(face))
         || (alignment != "publisher" && alignment != "left" && alignment != "justify"
             && alignment != "center" && alignment != "right"))
@@ -673,7 +698,7 @@ bool ReaderSession::style(int pixels, int spacing, const QString &face, int marg
     next["text_alignment"] = alignment;
     if (next != desired) {
         desired = next;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
@@ -685,7 +710,7 @@ void ReaderSession::setDarkMode(bool enabled)
     if (desired.value("dark_mode").toBool(false) == enabled)
         return;
     desired["dark_mode"] = enabled;
-    request(true);
+    request(RequestKind::Reflow);
 }
 
 bool ReaderSession::setThickness(int steps)
@@ -695,7 +720,7 @@ bool ReaderSession::setThickness(int steps)
         return false;
     if (steps != thickness()) {
         desired["weight_steps"] = steps;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
@@ -712,7 +737,7 @@ bool ReaderSession::setWeight(int steps)
         return false;
     if (steps != weight()) {
         desired[axis.available() ? "font_weight" : "weight_steps"] = steps;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
@@ -725,7 +750,7 @@ bool ReaderSession::setOpticalSize(double points)
         return false;
     if (points != opticalSize()) {
         desired["font_optical_size"] = points;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
@@ -736,7 +761,7 @@ bool ReaderSession::setBookBeautifier(bool enabled)
         return false;
     for (const auto *key : appearance::beautifierKeys)
         desired[key] = enabled;
-    request(true);
+    request(RequestKind::Reflow);
     return true;
 }
 
@@ -748,210 +773,97 @@ bool ReaderSession::setHyphenation(const QString &mode)
         return false;
     if (mode != hyphenation()) {
         desired["hyphenation"] = mode;
-        request(true);
+        request(RequestKind::Reflow);
     }
     return true;
 }
 
 bool ReaderSession::canTurn() const
 {
-    return !retiring && !preview_ && openingResult_.ready() && lease_ && !lease_->revoked()
-            && pages() > 0 && (!running || turning);
+    return navigator.canTurn();
+}
+
+bool ReaderSession::paginationPending() const
+{
+    return openingPipeline.paginationPending();
+}
+
+void ReaderSession::setPaginationTiming(renderingMode::Pagination timing)
+{
+    openingPipeline.setPaginationTiming(timing);
+}
+
+void ReaderSession::setEditingAppearance(bool editing)
+{
+    openingPipeline.setEditingAppearance(editing);
+}
+
+bool ReaderSession::paginationDeferred() const
+{
+    return openingPipeline.paginationDeferred();
+}
+
+void ReaderSession::requestPagination(bool navigate)
+{
+    openingPipeline.requestPagination(navigate);
 }
 
 void ReaderSession::cancelPendingTurn()
 {
-    pendingTurn = 0;
+    navigator.cancelPendingTurn();
+}
+
+void ReaderSession::pauseHybridTurnPreparation(bool paused)
+{
+    openingPipeline.pauseHybridTurnPreparation(paused);
 }
 
 bool ReaderSession::turn(int direction)
 {
-    if ((direction != -1 && direction != 1) || !canTurn())
-        return false;
-    if (running || pendingTurn) {
-        if (pendingTurn != direction)
-            diagnostic("page-turn-buffered",
-                       { { "direction", direction }, { "replaced", pendingTurn != 0 } }, false);
-        pendingTurn = direction;
-        return true;
-    }
-    if ((direction < 0 && page() == 0) || (direction > 0 && nextPage() == page()))
-        return false;
-    pageDelta = direction;
-    pageTarget = -1;
-    destination.clear();
-    cancelSearch();
-    ++revision;
-    newest->store(revision);
-    dispatch(true);
-    return true;
+    return navigator.turn(direction);
 }
 
 bool ReaderSession::go(int target)
 {
-    if (target < 0 || target >= pages())
-        return false;
-    pageTarget = target;
-    pageDelta = 0;
-    destination.clear();
-    request();
-    return true;
+    return navigator.go(target);
 }
 
-bool ReaderSession::goTo(const QString &anchor)
+bool ReaderSession::goToFraction(double fraction)
 {
-    if (anchor.isEmpty())
-        return false;
-    destination = anchor;
-    pageDelta = 0;
-    pageTarget = -1;
-    request();
-    return true;
+    return navigator.goToFraction(fraction);
+}
+
+bool ReaderSession::goTo(const QString &anchor, bool keepLayout)
+{
+    return navigator.goTo(anchor, keepLayout);
+}
+
+bool ReaderSession::goToChapter(int index)
+{
+    return navigator.goToChapter(index);
 }
 
 bool ReaderSession::goToNative(const QString &location, std::function<void(QString)> finished)
 {
-    return importPosition(location, true, std::move(finished));
+    return navigator.importPosition(location, true, std::move(finished));
 }
 
 bool ReaderSession::goToSyncedPosition(const QString &position,
                                        std::function<void(QString)> finished)
 {
-    return importPosition(position, false, std::move(finished));
-}
-
-bool ReaderSession::importPosition(const QString &location, bool native,
-                                   std::function<void(QString)> finished)
-{
-    if (running)
-        return false;
-    cancelSearch();
-    running = true;
-    const auto job = revision;
-    auto engine = engine_;
-    const auto positions = positions_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
-    QPointer<ReaderSession> guard(this);
-    const auto lease = lease_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, engine, location, native, finished, job, lease, positions, markup,
-             markupGeneration] {
-                EngineJob activity;
-                diagnostic("native-import-start");
-                QString error;
-                if (native)
-                    engine->goToPlatform(positions, location, &error);
-                else if (!engine->goTo(location))
-                    error = strings::get("kosync.position_error");
-                auto result = capture(*engine, positions, true, markup, markupGeneration);
-                diagnostic("native-import-end", { { "failed", !error.isEmpty() } });
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, result, error, finished, job, lease] {
-                            if (!guard) {
-                                return;
-                            }
-                            guard->completeFrameMarkup(
-                                    std::move(result), job, lease,
-                                    [guard, error, finished, job, lease](ReaderFrame result) {
-                                        if (!guard || guard->lease_ != lease)
-                                            return;
-                                        guard->running = false;
-                                        guard->frame = result;
-                                        // The owner records the accepted native baseline before saving the
-                                        // newly imported frame. A failed import leaves the anchor unchanged.
-                                        finished(error);
-                                        if (!guard || guard->lease_ != lease)
-                                            return;
-                                        if (!guard->running && job != guard->revision)
-                                            guard->dispatch();
-                                        if (guard->updated)
-                                            guard->updated();
-                                        if (guard) {
-                                            guard->startPendingSearch();
-                                            guard->loadImages();
-                                        }
-                                    });
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
-    return true;
+    return navigator.importPosition(position, false, std::move(finished));
 }
 
 void ReaderSession::describeSyncedPosition(const QString &position,
                                            std::function<void(SyncedPositionDescription)> finished)
 {
-    const auto engine = engine_;
-    const auto lease = lease_;
-    const auto job = revision;
-    const bool ready = layoutReady_;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, position, lease, job, ready, finished] {
-                EngineJob activity;
-                SyncedPositionDescription result;
-                if (ready && lease && !lease->revoked()) {
-                    result.comparison.direction =
-                            engine->comparePosition(position, &result.comparison.error);
-                    if (result.comparison.error.isEmpty()) {
-                        result.comparison.status = PositionComparison::Status::Compared;
-                        result.chapter = engine->chapterTitle(position);
-                        result.page = engine->pagesOf({ position }).value(0, -1);
-                    }
-                }
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, lease, job, result, finished]() mutable {
-                            if (!guard)
-                                return;
-                            if (guard->revision != job || guard->running || guard->lease_ != lease
-                                || !lease || lease->revoked()) {
-                                result = {};
-                                result.comparison.status = PositionComparison::Status::Stale;
-                            }
-                            finished(std::move(result));
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    navigator.describeSyncedPosition(position, std::move(finished));
 }
 
 void ReaderSession::compareNativePosition(const QString &location,
                                           std::function<void(PositionComparison)> finished)
 {
-    auto engine = engine_;
-    const auto positions = positions_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, location, finished, job, positions] {
-                EngineJob activity;
-                QString error;
-                const int direction = engine->comparePlatformPosition(positions, location, &error);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, direction, error, finished, job] {
-                            if (!guard)
-                                return;
-                            PositionComparison result;
-                            if (guard->revision != job || guard->running)
-                                result.status = PositionComparison::Status::Stale;
-                            else if (!error.isEmpty())
-                                result.error = error;
-                            else {
-                                result.status = PositionComparison::Status::Compared;
-                                result.direction = direction;
-                            }
-                            finished(result);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    navigator.compareNativePosition(location, std::move(finished));
 }
 
 void ReaderSession::coverImage(QSize maximumSize, std::function<void(QImage)> finished,
@@ -963,377 +875,365 @@ void ReaderSession::coverImage(QSize maximumSize, std::function<void(QImage)> fi
 }
 
 void ReaderSession::coverImage(QSize maximumSize, std::function<void(QImage, QFileInfo)> finished,
-                               QString preferredPath)
+                               QString preferredPath, bool preferEmbedded)
 {
-    auto engine = engine_;
-    const auto lease = lease_;
+    auto engine = scheduler.engine();
+    const auto lease = scheduler.lease();
     QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, lease, maximumSize, preferredPath, finished] {
+    EngineScheduler::enqueue(
+            [engine, guard, lease, maximumSize, preferredPath, preferEmbedded, finished] {
                 EngineJob activity;
                 QFileInfo before(preferredPath);
                 const auto bytes = before.size();
                 const auto modified = before.lastModified();
                 QString usedPath;
                 auto image = lease && !lease->revoked()
-                        ? engine->coverImage(maximumSize, preferredPath, &usedPath)
+                        ? engine->coverImage(maximumSize, preferredPath, &usedPath, preferEmbedded)
                         : QImage();
                 const QFileInfo after(usedPath);
                 const auto source = !usedPath.isEmpty() && before.isAbsolute() && before.isFile()
                                 && bytes == after.size() && modified == after.lastModified()
                         ? before
                         : QFileInfo();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, lease, image = std::move(image), source, finished]() mutable {
-                            if (!guard)
-                                return;
-                            const bool valid = guard->lease_ == lease && lease && !lease->revoked();
-                            finished(valid ? std::move(image) : QImage(),
-                                     valid ? source : QFileInfo());
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+                EngineScheduler::deliver([guard, lease, image = std::move(image), source,
+                                          finished]() mutable {
+                    if (!guard)
+                        return;
+                    const bool valid = guard->scheduler.active(lease);
+                    finished(valid ? std::move(image) : QImage(), valid ? source : QFileInfo());
+                });
+            });
 }
 
 void ReaderSession::sleepOverlay(const QStringList &directories,
                                  std::function<void(QImage)> finished)
 {
-    const auto lease = lease_;
+    const auto lease = scheduler.lease();
     const QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, lease, directories, finished = std::move(finished)] {
-                auto image = lease && !lease->revoked() ? storage::loadSleepOverlay(directories)
-                                                        : QImage();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, lease, image = std::move(image), finished]() mutable {
-                            if (guard && guard->lease_ == lease && lease && !lease->revoked())
-                                finished(std::move(image));
-                        },
-                        Qt::QueuedConnection);
+    EngineScheduler::enqueue([guard, lease, directories, finished = std::move(finished)] {
+        auto image = lease && !lease->revoked() ? storage::loadSleepOverlay(directories) : QImage();
+        EngineScheduler::deliver([guard, lease, image = std::move(image), finished]() mutable {
+            if (guard && guard->scheduler.active(lease))
+                finished(std::move(image));
+        });
+    });
+}
+
+void ReaderSession::sleepWallpapers(const QStringList &directories, const QStringList &wanted,
+                                    QSize bound,
+                                    std::function<void(QStringList, QVector<QImage>)> finished)
+{
+    const auto lease = scheduler.lease();
+    const QPointer<ReaderSession> guard(this);
+    EngineScheduler::enqueue(
+            [guard, lease, directories, wanted, bound, finished = std::move(finished)] {
+                QStringList names;
+                QVector<QImage> images;
+                if (lease && !lease->revoked()) {
+                    names = storage::sleepWallpapers(directories);
+                    for (const auto &name : wanted)
+                        images.append(storage::loadSleepWallpaper(directories, name, bound));
+                }
+                EngineScheduler::deliver([guard, lease, names = std::move(names),
+                                          images = std::move(images), finished]() mutable {
+                    if (guard && guard->scheduler.active(lease))
+                        finished(std::move(names), std::move(images));
+                });
+            });
+}
+
+void ReaderSession::returnPage(QString position, std::function<void(int)> finished)
+{
+    const auto latest = scheduler.layouts();
+    const auto layout = latest->load();
+    const auto lease = scheduler.lease();
+    scheduler.query<int>(
+            [position, latest, layout, lease](Engine &engine) {
+                const auto current = [&] {
+                    return latest->load() == layout && lease && !lease->revoked();
+                };
+                if (!current())
+                    return -1;
+                // A jump can adopt the prepared book. A chapter's text fraction
+                // can still give a different page even after counting finishes.
+                int page = engine.wholeBookPages({ position }, current).value(0);
+                if (page <= 0 && current())
+                    page = engine.bookPages({ position }, current).value(0);
+                return page > 0 ? page - 1 : -1;
             },
-            Qt::QueuedConnection);
+            [layout, lease](ReaderSession &owner) {
+                return owner.scheduler.currentLayout(layout, lease);
+            },
+            std::move(finished), Stale::Skip);
 }
 
 void ReaderSession::bookmarkPages(QStringList positions, std::function<void(QVector<int>)> finished,
                                   bool rangeEndpoints)
 {
-    bookmarkLocations(
+    bookmarkPageLabels(
             std::move(positions),
-            [finished](BookmarkLocations result) { finished(std::move(result.pages)); },
+            [finished](BookmarkLocations result) { finished(std::move(result.bookPages)); },
             rangeEndpoints, false);
+}
+
+void ReaderSession::bookmarkPageLabels(QStringList positions,
+                                       std::function<void(BookmarkLocations)> finished,
+                                       bool rangeEndpoints, bool wantPrinted)
+{
+    markupQueries.bookmarkPageLabels(std::move(positions), std::move(finished), rangeEndpoints,
+                                     wantPrinted);
 }
 
 void ReaderSession::bookmarkLocations(QStringList positions,
                                       std::function<void(BookmarkLocations)> finished,
                                       bool rangeEndpoints, bool sourceOrder,
-                                      std::shared_ptr<std::atomic_bool> cancelled)
+                                      std::shared_ptr<std::atomic_bool> cancelled, bool wantPrinted)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto latest = newestLayout;
-    const auto job = latest->load();
-    const auto lease = lease_;
-    const bool ready = layoutReady_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, positions, finished, job, latest, lease, ready, rangeEndpoints,
-             sourceOrder, cancelled] {
-                EngineJob activity;
-                BookmarkLocations locations;
-                const auto current = [latest, job, lease, ready, cancelled] {
-                    return ready && latest->load() == job && lease && !lease->revoked()
-                            && (!cancelled || !cancelled->load());
-                };
-                if (current())
-                    locations.pages =
-                            engine->pagesOf(positions, rangeEndpoints,
-                                            sourceOrder ? &locations.order : nullptr, current);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, locations, finished, job, lease, cancelled] {
-                            if (!guard)
-                                return;
-                            finished(guard->layoutRevision() == job && guard->lease_ == lease
-                                                     && lease && !lease->revoked()
-                                                     && (!cancelled || !cancelled->load())
-                                             ? locations
-                                             : BookmarkLocations{});
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
-}
-
-void ReaderSession::displayedText(int page, std::function<void(QString)> finished)
-{
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto lease = lease_;
-    const bool ready = layoutReady_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, page, finished, lease, ready] {
-                EngineJob activity;
-                QString text;
-                if (ready && lease && !lease->revoked())
-                    text = engine->pageExcerpt(page);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, text, finished, lease] {
-                            if (guard && guard->lease_ == lease && lease && !lease->revoked())
-                                finished(text);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.bookmarkLocations(std::move(positions), std::move(finished), rangeEndpoints,
+                                    sourceOrder, std::move(cancelled), wantPrinted);
 }
 
 void ReaderSession::pageSummary(int page, std::function<void(QString, QString)> finished)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto latest = newestLayout;
+    pageSummary(page, [finished = std::move(finished)](const PageSummary &summary) {
+        finished(summary.start, summary.excerpt);
+    });
+}
+
+void ReaderSession::pageSummary(int page, std::function<void(PageSummary)> finished)
+{
+    const bool pairedWindow =
+            frame.state.contains("book_fraction") && frame.state.value("columns").toInt() == 2;
+    const auto shown = page == this->page() ? frame.pageStart : QString();
+    const auto latest = scheduler.layouts();
     const auto job = latest->load();
-    const auto lease = lease_;
+    const auto lease = scheduler.lease();
     const bool ready = layoutReady_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, page, finished, job, latest, lease, ready] {
-                EngineJob activity;
-                QString start, excerpt;
-                if (ready && latest->load() == job && lease && !lease->revoked()) {
-                    start = engine->pageStart(page);
-                    excerpt = engine->pageExcerpt(page);
-                }
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, start, excerpt, finished, job, lease] {
-                            if (!guard)
-                                return;
-                            const bool current = guard->layoutRevision() == job
-                                    && guard->lease_ == lease && lease && !lease->revoked();
-                            finished(current ? start : QString(), current ? excerpt : QString());
-                        },
-                        Qt::QueuedConnection);
+    scheduler.query<PageSummary>(
+            [page, job, latest, lease, ready, shown, pairedWindow,
+             printed = usePublisherPageNumbers](Engine &engine) {
+                PageSummary summary;
+                if (!ready || latest->load() != job || !lease || lease->revoked())
+                    return summary;
+                const int local = shown.isEmpty() ? page : engine.pagesOf({ shown }).value(0, -1);
+                if (local < 0)
+                    return summary;
+                summary.start = shown.isEmpty() ? engine.pageStart(local) : shown;
+                summary.excerpt = engine.pageExcerpt(local);
+                if (printed)
+                    summary.printedPage = engine.printedPageLabel(summary.start);
+                summary.chapter = engine.chapterTitle(summary.start);
+                if (pairedWindow && engine.fullDocumentReady() && !summary.start.isEmpty())
+                    summary.bookPage = qMax(-1, engine.bookPages({ summary.start }).value(0) - 1);
+                return summary;
             },
-            Qt::QueuedConnection);
+            [job, lease](ReaderSession &session) {
+                return session.scheduler.currentLayout(job, lease);
+            },
+            std::move(finished));
 }
 
 void ReaderSession::cancelPagePreview()
 {
-    newestPreview->fetch_add(1);
+    scheduler.cancelPreview();
 }
 
 void ReaderSession::previewPage(int page, QSize bounds, std::function<void(QImage)> finished)
 {
     cancelPagePreview();
-    if (running || retiring || !lease_ || lease_->revoked() || page < 0 || page >= pages()
+    if (running || retiring || !scheduler.active() || page < 0 || page >= pages()
         || bounds.isEmpty() || qint64(bounds.width()) * bounds.height() > 1024 * 1024)
         return;
-    const auto request = newestPreview->load();
-    const auto token = newestPreview;
-    const auto latest = newest;
-    const auto job = revision;
-    const auto lease = lease_;
-    const auto engine = engine_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
+    const auto current = scheduler.previewGuard();
+    const auto engine = scheduler.engine();
+    const auto markup = markupQueries.request();
+    const auto markupGeneration = markupQueries.generation();
     const bool dark = frame.state.value("dark_mode").toBool(false);
     QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, page, bounds, finished, request, token, latest, job, lease, markup,
-             markupGeneration, dark] {
-                if (token->load() != request || latest->load() != job || lease->revoked())
-                    return;
-                EngineJob activity;
-                auto full = engine->image(page);
-                if (!full.isNull() && !markup.saved.isEmpty()) {
-                    QVector<QPair<QString, QString>> ranges;
-                    for (const auto &range : markup.saved)
-                        ranges.append(qMakePair(range.start, range.end));
-                    const auto geometry = engine->pageRangeRects(page, ranges);
-                    bool marked = false;
-                    for (const auto &rectangles : geometry)
-                        marked = marked || !rectangles.isEmpty();
-                    if (marked) {
-                        QPainter painter(&full);
-                        QRegion covered;
-                        for (int index = geometry.size() - 1; index >= 0; --index) {
-                            QRegion region;
-                            for (const auto &rect : geometry[index])
-                                region += rect;
-                            render::paintHighlightMark(
-                                    painter, geometry[index], region - covered,
-                                    render::highlightTint(markup.saved[index].color),
-                                    markup.saved[index].style, dark);
-                            covered += region;
-                        }
-                    }
-                }
-                const auto image =
-                        full.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                if (token->load() != request || latest->load() != job || lease->revoked())
-                    return;
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, image, finished, token, latest, job, request, lease,
-                         markupGeneration] {
-                            if (guard && token->load() == request && latest->load() == job
-                                && !lease->revoked()
-                                && guard->markupGeneration_ == markupGeneration)
-                                finished(image);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    EngineScheduler::enqueue([engine, guard, page, bounds, finished, current, markup,
+                              markupGeneration, dark] {
+        if (!current())
+            return;
+        EngineJob activity;
+        auto full = engine->image(page);
+        if (!full.isNull() && !markup.saved.isEmpty()) {
+            QVector<QPair<QString, QString>> ranges;
+            for (const auto &range : markup.saved)
+                ranges.append(qMakePair(range.start, range.end));
+            const auto geometry = engine->pageRangeRects(page, ranges);
+            bool marked = false;
+            for (const auto &rectangles : geometry)
+                marked = marked || !rectangles.isEmpty();
+            if (marked)
+                render::paintPreviewHighlights(full, geometry, markup.saved, dark);
+        }
+        const auto image = full.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (!current())
+            return;
+        EngineScheduler::deliver([guard, image, finished, current, markupGeneration] {
+            if (guard && current() && guard->markupGeneration() == markupGeneration)
+                finished(image);
+        });
+    });
 }
 
-void ReaderSession::anchoredPage(bool stayInChapter, std::function<void(QImage)> finished)
+void ReaderSession::previewAdjacentPage(int direction, QSize bounds, QStringList bookmarkPositions,
+                                        std::function<void(QImage, bool)> finished)
 {
     cancelPagePreview();
-    if (running || retiring || !lease_ || lease_->revoked())
+    if (running || retiring || !scheduler.active() || (direction != -1 && direction != 1)
+        || bounds.isEmpty() || qint64(bounds.width()) * bounds.height() > 1024 * 1024)
         return;
-    const auto request = newestPreview->load();
-    const auto token = newestPreview;
-    const auto latest = newest;
-    const auto job = revision;
-    const auto lease = lease_;
-    const auto engine = engine_;
+    const auto current = scheduler.previewGuard();
+    const auto engine = scheduler.engine();
+    const auto markup = markupQueries.request();
+    const auto markupGeneration = markupQueries.generation();
+    const bool dark = frame.state.value("dark_mode").toBool(false);
     QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, stayInChapter, finished, request, token, latest, job, lease] {
-                if (token->load() != request || latest->load() != job || lease->revoked())
-                    return;
-                EngineJob activity;
-                DiagnosticOperation operation("appearance-preview-page");
-                const auto image = engine->imageFromAnchor(stayInChapter);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, image, finished, token, latest, job, request, lease] {
-                            if (guard && token->load() == request && latest->load() == job
-                                && !lease->revoked())
-                                finished(image);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    EngineScheduler::enqueue([engine, guard, direction, bounds, finished, current, markup,
+                              markupGeneration, dark, bookmarkPositions,
+                              adoptingFullDocument = fullDocumentPending_] {
+        if (!current())
+            return;
+        EngineJob activity;
+        BackgroundDiagnostic diagnostic("Adjacent page preview", *engine, current);
+        EngineSlowdownScope slowdown(true, [&current] { return !current(); });
+        QVector<QPair<QString, QString>> ranges;
+        for (const auto &range : markup.saved)
+            ranges.append(qMakePair(range.start, range.end));
+        auto preview = engine->previewTurn(direction, ranges, current, bookmarkPositions,
+                                           adoptingFullDocument);
+        if (!current() || preview.image.isNull())
+            return;
+        if (!markup.saved.isEmpty())
+            render::paintPreviewHighlights(preview.image, preview.ranges, markup.saved, dark);
+        const auto image =
+                preview.image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        slowdown.checkpoint();
+        if (!current())
+            return;
+        EngineScheduler::deliver([guard, image, bookmarked = preview.bookmarked, finished, current,
+                                  markupGeneration] {
+            if (guard && current() && guard->markupGeneration() == markupGeneration)
+                finished(image, bookmarked);
+        });
+    });
+}
+
+namespace {
+ReaderSession::AppearanceImage textPreview(const QImage &image, int cropTop, int inset)
+{
+    if (image.isNull() || pageNeedsTextSample(image))
+        return {};
+    cropTop = qBound(0, cropTop, image.height() - 1);
+    if (pageTextOnly(image))
+        return { image, cropTop };
+    const auto illustrations = pageContent(image).images.rectangles;
+    if (illustrations.isEmpty())
+        return { image, cropTop };
+
+    // Use complete rows outside illustrations, so a tall image cannot be
+    // mistaken for a line of text that extends past the preview.
+    QRegion rows(QRect(0, cropTop, 1, image.height() - cropTop));
+    for (const auto &illustration : illustrations)
+        rows -= QRect(0, illustration.top(), 1, illustration.height());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const auto bands = rows.rects();
+#else
+    const auto &bands = rows;
+#endif
+    const auto hasInk = [&image](int y) {
+        const auto paper = image.pixel(0, y);
+        for (int x = 1; x < image.width(); ++x) {
+            if (image.pixel(x, y) != paper)
+                return true;
+        }
+        return false;
+    };
+    for (const auto &band : bands) {
+        for (int y = band.top(); y <= band.bottom(); ++y) {
+            if (!hasInk(y))
+                continue;
+            if (band.top() == cropTop)
+                return { image, cropTop };
+            int end = y + 1;
+            while (end <= band.bottom() && hasInk(end))
+                ++end;
+            return { image, qMax(band.top(), y - inset), false, end - cropTop };
+        }
+    }
+    return {};
+}
+} // namespace
+
+bool ReaderSession::appearancePage(PreviewPage kind, int cropTop, int inset,
+                                   std::function<void(AppearanceImage)> finished,
+                                   std::function<void()> dropped)
+{
+    cancelPagePreview();
+    if (running || retiring || !scheduler.active())
+        return false;
+    const auto current = scheduler.previewGuard();
+    const auto engine = scheduler.engine();
+    QPointer<ReaderSession> guard(this);
+    // Reports a replaced request on the main thread.
+    const auto drop = [guard, dropped] {
+        if (guard && dropped)
+            dropped();
+    };
+    EngineScheduler::enqueue([engine, guard, kind, fonts = fonts_, source = image(),
+                              settings = state(), cropTop, inset, finished, current, drop] {
+        if (!current()) {
+            EngineScheduler::deliver(drop);
+            return;
+        }
+        EngineJob activity;
+        DiagnosticOperation operation("appearance-preview-page");
+        const auto render = [&]() -> AppearanceImage {
+            if (kind == PreviewPage::Layout)
+                return { engine->imageFromAnchor(true), cropTop };
+            if (!pageNeedsTextSample(source)) {
+                const bool illustrated =
+                        !pageTextOnly(source) && !pageContent(source).images.rectangles.isEmpty();
+                const auto body = illustrated ? source : engine->imageFromAnchor(false);
+                const auto preview = textPreview(body, cropTop, inset);
+                if (!preview.image.isNull())
+                    return preview;
+            }
+            return { drawReadingTextSample(fonts, source.size(), settings), cropTop, true };
+        };
+        const auto result = render();
+        EngineScheduler::deliver([guard, result, finished, current, drop] {
+            if (guard && current())
+                finished(result);
+            else
+                drop();
+        });
+    });
+    return true;
 }
 
 void ReaderSession::nativePosition(std::function<void(QString, QString)> finished)
 {
-    auto engine = engine_;
-    const auto positions = positions_;
-    QPointer<ReaderSession> guard(this);
-    const auto lease = lease_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, finished, lease, positions] {
-                EngineJob activity;
-                diagnostic("native-export-start");
-                QString error;
-                const auto location = engine->platformPosition(positions, &error);
-                diagnostic("native-export-end",
-                           { { "failed", !error.isEmpty() },
-                             { "error_code", diagnosticErrorCode(error) } });
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, location, error, finished, lease] {
-                            if (guard && guard->lease_ == lease)
-                                finished(location, error);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    navigator.nativePosition(std::move(finished));
 }
 
 void ReaderSession::intersectingRanges(const QString &start, const QString &end,
                                        QVector<QPair<QString, QString>> ranges,
                                        std::function<void(QVector<int>)> finished)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto latest = newestLayout;
-    const auto job = latest->load();
-    const auto lease = lease_;
-    const bool ready = layoutReady_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, latest, lease, ready, start, end, ranges = std::move(ranges),
-             finished] {
-                EngineJob activity;
-                const auto result = ready && latest->load() == job && lease && !lease->revoked()
-                        ? engine->intersectingRanges(start, end, ranges)
-                        : QVector<int>();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, lease, result, finished] {
-                            if (guard) {
-                                finished(guard->layoutRevision() == job && guard->lease_ == lease
-                                                         && lease && !lease->revoked()
-                                                 ? result
-                                                 : QVector<int>());
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.intersectingRanges(start, end, std::move(ranges), std::move(finished));
 }
 
 void ReaderSession::annotationPageEdges(std::function<void(AnnotationPageEdges)> finished)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, finished] {
-                EngineJob activity;
-                const auto result = engine->annotationPageEdges();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard)
-                                finished(guard->revision == job && !guard->running
-                                                 ? result
-                                                 : AnnotationPageEdges{});
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.annotationPageEdges(std::move(finished));
 }
 
 void ReaderSession::annotationTokenAt(QPoint point, std::function<void(AnnotationToken)> finished,
                                       const QString &boundary, bool start)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, point, finished, boundary, start] {
-                EngineJob activity;
-                const auto result = boundary.isEmpty()
-                        ? engine->annotationTokenAt(point)
-                        : engine->annotationDragTokenAt(point, boundary, start);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard) {
-                                finished(guard->revision == job && !guard->running
-                                                 ? result
-                                                 : AnnotationToken());
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.annotationTokenAt(point, std::move(finished), boundary, start);
 }
 
 void ReaderSession::annotationRange(const QString &startTokenStart, const QString &startTokenEnd,
@@ -1341,571 +1241,117 @@ void ReaderSession::annotationRange(const QString &startTokenStart, const QStrin
                                     std::function<void(TextRange)> finished, bool endTokenPolicy,
                                     bool startTokenPolicy)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    const auto latest = newest;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, startTokenStart, startTokenEnd, endTokenStart, endTokenEnd,
-             finished, endTokenPolicy, startTokenPolicy, latest] {
-                EngineJob activity;
-                const auto result = engine->annotationRange(
-                        startTokenStart, startTokenEnd, endTokenStart, endTokenEnd, endTokenPolicy,
-                        startTokenPolicy, [latest, job] { return latest->load() == job; });
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard) {
-                                finished(guard->revision == job ? result : TextRange());
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.annotationRange(startTokenStart, startTokenEnd, endTokenStart, endTokenEnd,
+                                  std::move(finished), endTokenPolicy, startTokenPolicy);
 }
 
 void ReaderSession::annotationRange(const QString &start, const QString &end,
                                     std::function<void(TextRange)> finished)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, start, end, finished] {
-                EngineJob activity;
-                const auto result = engine->annotationRange(start, end);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard) {
-                                finished(guard->revision == job ? result : TextRange());
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.annotationRange(start, end, std::move(finished));
 }
 
 void ReaderSession::textRange(const QString &start, const QString &end,
                               std::function<void(TextRange)> finished, bool withContext)
 {
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto latest = newestLayout;
-    const auto job = latest->load();
-    const auto lease = lease_;
-    const bool ready = layoutReady_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, latest, lease, ready, start, end, finished, withContext] {
-                EngineJob activity;
-                const auto result = ready && latest->load() == job && lease && !lease->revoked()
-                        ? engine->textRange(start, end, withContext)
-                        : TextRange();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, lease, result, finished] {
-                            if (guard) {
-                                finished(guard->layoutRevision() == job && guard->lease_ == lease
-                                                         && lease && !lease->revoked()
-                                                 ? result
-                                                 : TextRange());
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.textRange(start, end, std::move(finished), withContext);
 }
 
 void ReaderSession::wordAt(QPoint point, std::function<void(WordSelection)> finished)
 {
-    if (running)
-        return;
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, point, finished] {
-                EngineJob activity;
-                const auto result = engine->wordAt(point);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard && guard->revision == job && !guard->running)
-                                finished(result);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.wordAt(point, std::move(finished));
 }
 
-void ReaderSession::imageAt(QPoint point, std::function<void(QImage)> finished)
+void ReaderSession::imageAt(QPoint point, std::function<void(QImage)> finished,
+                            const QString &resource)
 {
-    if (running)
-        return;
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, point, finished] {
-                EngineJob activity;
-                const auto image = engine->imageAt(point);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, image, finished] {
-                            if (guard)
-                                finished(guard->revision == job && !guard->running ? image
-                                                                                   : QImage());
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.imageAt(point, std::move(finished), resource);
 }
 
-void ReaderSession::linkDetails(const QString &source, std::function<void(LinkDetails)> finished)
+bool ReaderSession::linkDetails(const QString &source, std::function<void(LinkDetails)> finished,
+                                std::function<bool()> current, LinkLookup lookup,
+                                std::function<void()> dropped)
 {
-    if (running)
-        return;
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, source, finished] {
-                EngineJob activity;
-                const auto result = engine->linkDetails(source);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard && guard->revision == job && !guard->running)
-                                finished(result);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    return markupQueries.linkDetails(source, std::move(finished), std::move(current), lookup,
+                                     std::move(dropped));
 }
 
 ReaderSession::~ReaderSession()
 {
-    newestLayout->fetch_add(1);
-    cancelPagePreview();
-    renderProgressChanged = {};
-    if (ownsLease_)
-        cancelSource();
-    newest->fetch_add(1);
-    cancelSearch();
-}
-
-void ReaderSession::interruptSearch()
-{
-    if (searchCancelled) {
-        searchCancelled->store(true);
-    }
-    searchCancelled.reset();
+    scheduler.stop();
 }
 
 void ReaderSession::cancelSearch()
 {
-    searchQuery.clear();
-    searchFinished = {};
-    interruptSearch();
+    searchService.cancel();
 }
 
 void ReaderSession::search(const QString &query, std::function<void(SearchBatch)> finished,
-                           SearchScope scope, const QString &origin, bool details)
+                           SearchScope scope, const QString &origin, bool details,
+                           SearchOptions options)
 {
-    cancelSearch();
-    searchWithDetails = details;
-    if (query.trimmed().isEmpty() || query.size() > 256 || !finished) {
-        return;
-    }
-    searchScope = scope;
-    searchOrigin = origin;
-    searchQuery = query.trimmed();
-    searchFinished = std::move(finished);
-    startPendingSearch();
-}
-
-void ReaderSession::startPendingSearch()
-{
-    if (running || searchCancelled || searchQuery.isEmpty() || !searchFinished) {
-        return;
-    }
-    if (retiring || !lease_ || lease_->revoked() || !frame.error.isEmpty()) {
-        cancelSearch();
-        return;
-    }
-    searchCancelled = std::make_shared<std::atomic_bool>(false);
-    searchNext(searchQuery, {}, 0, revision, searchCancelled, searchFinished, true);
+    searchService.search(query, std::move(finished), scope, origin, details, options);
 }
 
 void ReaderSession::searchDetails(QVector<SearchHit> hits, SearchScope scope, const QString &origin,
                                   std::function<void(QVector<SearchHit>)> finished)
 {
-    if (running || retiring || !lease_ || lease_->revoked())
-        return;
-    const auto engine = engine_;
-    const auto lease = lease_;
-    const auto job = revision;
-    const auto latest = newest;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, lease, job, latest, guard, hits, scope, origin, finished] {
-                if (lease->revoked() || latest->load() != job)
-                    return;
-                EngineJob activity;
-                if (lease->revoked() || latest->load() != job)
-                    return;
-                const auto result = engine->searchDetails(hits, scope, origin);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, lease, job, result, finished] {
-                            if (guard && guard->lease_ == lease && !lease->revoked()
-                                && guard->revision == job && !guard->running)
-                                finished(result);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    searchService.resolveDetails(std::move(hits), scope, origin, std::move(finished));
 }
 
 void ReaderSession::prepareSearch()
 {
-    if (running || searchCancelled || !searchQuery.isEmpty() || retiring || !lease_
-        || lease_->revoked())
-        return;
-    searchCancelled = std::make_shared<std::atomic_bool>(false);
-    prepareSearchNext(revision, searchCancelled);
-}
-
-void ReaderSession::prepareSearchNext(quint64 job, std::shared_ptr<std::atomic_bool> cancelled)
-{
-    const auto engine = engine_;
-    const auto lease = lease_;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, lease, guard, job, cancelled] {
-                if (cancelled->load() || !lease || lease->revoked())
-                    return;
-                EngineJob activity;
-                if (cancelled->load() || lease->revoked())
-                    return;
-                const bool done = engine->prepareSearch();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, lease, job, cancelled, done] {
-                            if (!guard || cancelled->load() || lease->revoked()
-                                || guard->lease_ != lease || guard->revision != job
-                                || guard->running)
-                                return;
-                            if (done)
-                                guard->searchCancelled.reset();
-                            else
-                                guard->prepareSearchNext(job, cancelled);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
-}
-
-void ReaderSession::searchNext(QString query, SearchCursor cursor, int count, quint64 job,
-                               std::shared_ptr<std::atomic_bool> cancelled,
-                               std::function<void(SearchBatch)> finished, bool reset)
-{
-    const auto engine = engine_;
-    const auto lease = lease_;
-    const auto scope = searchScope;
-    const bool details = searchWithDetails;
-    const auto origin = searchOrigin;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, query, cursor, count, job, cancelled, finished, reset, lease, scope,
-             origin, details] {
-                if (cancelled->load() || !lease || lease->revoked())
-                    return;
-                EngineJob activity;
-                if (cancelled->load() || lease->revoked())
-                    return;
-                auto result = engine->searchText(query, cursor, count ? (details ? 32 : 512) : 1,
-                                                 scope, origin, details);
-                result.reset = reset;
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, query, count, job, cancelled, finished, result, lease] {
-                            if (!guard || cancelled->load() || lease->revoked()
-                                || guard->lease_ != lease || guard->revision != job
-                                || guard->running)
-                                return;
-                            // Keep the UI subscription after completion so reflow can replace
-                            // its anchors and details. Eager callers remain one-shot searches.
-                            if (result.done && guard->searchWithDetails) {
-                                guard->searchQuery.clear();
-                                guard->searchFinished = {};
-                                guard->searchCancelled.reset();
-                            }
-                            finished(result);
-                            if (guard && !cancelled->load() && !lease->revoked() && !result.done
-                                && guard->searchCancelled == cancelled && guard->revision == job
-                                && !guard->running)
-                                guard->searchNext(query, result.cursor, count + result.hits.size(),
-                                                  job, cancelled, finished, false);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    searchService.prepare();
 }
 
 void ReaderSession::completeFrameMarkup(ReaderFrame result, quint64 job,
                                         const std::shared_ptr<SourceLease> &lease,
                                         std::function<void(ReaderFrame)> finished)
 {
-    if (revision != job || lease_ != lease || !lease || lease->revoked() || result.image.isNull()
-        || !result.error.isEmpty()) {
-        finished(std::move(result));
-        return;
-    }
-    if (result.markup.request == markupRequest_) {
-        result.markup.generation = markupGeneration_;
-        finished(std::move(result));
-        return;
-    }
-    if (markupRequest_.draftStart.isEmpty()
-        && result.markup.request.saved == markupRequest_.saved) {
-        result.markup.request = markupRequest_;
-        result.markup.generation = markupGeneration_;
-        result.markup.draft = {};
-        finished(std::move(result));
-        return;
-    }
-    // A close, edit or recolor can change markup while a page is rendering.
-    // Correct only its geometry before publishing or advancing a buffered turn.
-    // One pending frame and one bounded geometry job remain owned by this chain.
-    const auto request = markupRequest_;
-    const auto generation = markupGeneration_;
-    const auto engine = engine_;
-    const auto latest = newest;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, latest, result = std::move(result), request, generation, job, lease,
-             finished]() mutable {
-                EngineJob activity;
-                if (latest->load() == job && lease && !lease->revoked()) {
-                    result.markup = captureFrameMarkup(*engine, request, generation,
-                                                       result.image.cacheKey());
-                }
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, result = std::move(result), job, lease, finished]() mutable {
-                            if (guard) {
-                                guard->completeFrameMarkup(std::move(result), job, lease,
-                                                           std::move(finished));
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.completeFrameMarkup(std::move(result), job, lease, std::move(finished));
 }
 
-quint64 ReaderSession::setMarkup(ReaderMarkupRequest request)
+quint64 ReaderSession::setMarkup(const ReaderMarkupRequest &request)
 {
-    if (request.saved.size() > 2000) {
-        return markupGeneration_;
-    }
-    const auto valid = [](const QString &anchor) {
-        return !anchor.isEmpty() && anchor.size() <= 4096;
-    };
-    for (const auto &range : request.saved) {
-        if (!valid(range.start) || !valid(range.end)) {
-            return markupGeneration_;
-        }
-    }
-    if ((!request.draftStart.isEmpty() || !request.draftEnd.isEmpty())
-        && (!valid(request.draftStart) || !valid(request.draftEnd))) {
-        return markupGeneration_;
-    }
-    if (!(request == markupRequest_)) {
-        markupRequest_ = std::move(request);
-        ++markupGeneration_;
-    }
-    return markupGeneration_;
+    return markupQueries.setMarkup(request);
 }
 
 void ReaderSession::captureMarkup(std::function<void(bool)> finished)
 {
-    if (running || frame.image.isNull() || !lease_ || lease_->revoked()) {
-        finished(false);
-        return;
-    }
-    const auto request = markupRequest_;
-    const auto generation = markupGeneration_;
-    const auto imageKey = frame.image.cacheKey();
-    if (request.saved.isEmpty() && request.draftStart.isEmpty()) {
-        frame.markup = {};
-        frame.markup.request = request;
-        frame.markup.generation = generation;
-        frame.markup.imageKey = imageKey;
-        finished(true);
-        return;
-    }
-    const auto engine = engine_;
-    const auto job = revision;
-    const auto lease = lease_;
-    const auto latest = newest;
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, lease, latest, request, generation, imageKey, finished] {
-                EngineJob activity;
-                const bool prepared = latest->load() == job && lease && !lease->revoked();
-                auto result = prepared ? captureFrameMarkup(*engine, request, generation, imageKey)
-                                       : ReaderMarkupFrame();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, lease, result = std::move(result), generation, imageKey,
-                         finished, prepared]() mutable {
-                            if (!guard) {
-                                return;
-                            }
-                            const bool current = prepared && guard->revision == job
-                                    && !guard->running && guard->lease_ == lease && lease
-                                    && !lease->revoked() && guard->markupGeneration_ == generation
-                                    && guard->frame.image.cacheKey() == imageKey;
-                            if (current) {
-                                guard->frame.markup = std::move(result);
-                            }
-                            finished(current);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.captureMarkup(std::move(finished));
 }
 
 void ReaderSession::annotationGeometry(const QString &start, const QString &end,
                                        std::function<void(AnnotationGeometry)> finished)
 {
-    if (running) {
-        return;
-    }
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, start, end, finished] {
-                EngineJob activity;
-                const auto geometry = engine->annotationGeometry(start, end);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, geometry, finished] {
-                            if (guard && guard->revision == job && !guard->running) {
-                                finished(geometry);
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.annotationGeometry(start, end, std::move(finished));
 }
 
 void ReaderSession::rangeRects(const QString &start, const QString &end,
                                std::function<void(QVector<QRect>)> finished)
 {
-    if (running)
-        return;
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, start, end, finished] {
-                EngineJob activity;
-                const auto result = engine->rangeRects(start, end);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result, finished] {
-                            if (guard && guard->revision == job && !guard->running)
-                                finished(result);
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.rangeRects(start, end, std::move(finished));
 }
 
 void ReaderSession::rangeRects(QVector<QPair<QString, QString>> ranges,
                                std::function<void(QVector<QRect>)> finished)
 {
-    if (running) {
-        return;
-    }
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, ranges = std::move(ranges), finished] {
-                EngineJob activity;
-                QVector<QRect> rectangles;
-                for (const auto &range : ranges) {
-                    rectangles += engine->rangeRects(range.first, range.second);
-                }
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, rectangles, finished] {
-                            if (guard && guard->revision == job && !guard->running) {
-                                finished(rectangles);
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.rangeRects(std::move(ranges), std::move(finished));
 }
 
 void ReaderSession::rangeRectGroups(QVector<QPair<QString, QString>> ranges,
                                     std::function<void(QVector<QVector<QRect>>)> finished)
 {
-    if (running) {
-        return;
-    }
-    if (ranges.size() > 2000) {
-        finished({});
-        return;
-    }
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, ranges = std::move(ranges), finished] {
-                EngineJob activity;
-                QVector<QVector<QRect>> groups;
-                groups.reserve(ranges.size());
-                int remaining = 65536;
-                for (const auto &range : ranges) {
-                    auto rectangles = remaining > 0 ? engine->rangeRects(range.first, range.second)
-                                                    : QVector<QRect>();
-                    if (rectangles.size() > remaining) {
-                        rectangles.resize(remaining);
-                    }
-                    remaining -= rectangles.size();
-                    groups.append(std::move(rectangles));
-                }
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, groups, finished] {
-                            if (guard && guard->revision == job && !guard->running) {
-                                finished(groups);
-                            }
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    markupQueries.rangeRectGroups(std::move(ranges), std::move(finished));
+}
+
+void ReaderSession::setScreenSize(QSize screen)
+{
+    screenSize = screen;
+    const int limit = readingPixels(marginLimit());
+    for (const auto *key : appearance::marginKeys)
+        if (desired.value(key).toInt() > limit)
+            desired[key] = limit;
 }
 
 void ReaderSession::resize(QSize size)
@@ -1913,179 +1359,244 @@ void ReaderSession::resize(QSize size)
     if (size == desiredSize || size.width() < 320 || size.height() < 240)
         return;
     desiredSize = size;
-    request(true, RenderReason::PageLayout);
+    // Hybrid rendering: another page size goes back to the chapter, as
+    // another appearance does in requestAppearance(). Laying out the whole
+    // book again would hold up the reader; it follows in the background.
+    if (!preview_ && renderingMode::countsInBackground()) {
+        if (!paginationDeferred())
+            openingPipeline.resetPagination();
+        fullDocumentPending_ = false;
+        desiredChapterMode = 1;
+    }
+    request(RequestKind::Reflow, RenderReason::PageLayout);
 }
 
-void ReaderSession::setChapters(QVector<ChapterTarget> contents, QVector<ChapterTarget> graph)
+int ReaderSession::firstMainPage() const
 {
-    const auto positions = positions_;
-    auto engine = engine_;
-    QPointer<ReaderSession> guard(this);
-    const auto job = revision;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, guard, job, contents, graph, positions] {
-                EngineJob activity;
-                auto resolved = resolveChapterTargets(*engine, positions, contents, graph);
-                engine->setChapters(std::move(resolved.contents), std::move(resolved.graph));
-                ReaderFrame result;
-                captureChapters(result, *engine);
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, job, result] {
-                            // A later page or layout job captures these chapters itself. This
-                            // metadata update must not cancel a search or replace a newer frame.
-                            if (!guard || guard->revision != job || guard->running)
-                                return;
-                            guard->frame.chapters = result.chapters;
-                            guard->frame.chapterGraph = result.chapterGraph;
-                            guard->frame.totalWords = result.totalWords;
-                            guard->frame.contentsSelection = result.contentsSelection;
-                            guard->frame.graphSelection = result.graphSelection;
-                            for (auto it = result.state.begin(); it != result.state.end(); ++it)
-                                guard->frame.state[it.key()] = it.value();
-                            if (guard->updated)
-                                guard->updated();
-                            if (guard)
-                                guard->loadImages();
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+    return navigator.firstMainPage();
+}
+
+int ReaderSession::lastMainPage() const
+{
+    return navigator.lastMainPage();
+}
+
+double ReaderSession::mainProgress() const
+{
+    return navigator.mainProgress();
+}
+
+QVector<double> ReaderSession::chapterTicks() const
+{
+    return frame.chapterTicks;
+}
+
+int ReaderSession::mainPercent() const
+{
+    return navigator.mainPercent();
+}
+
+QString ReaderSession::navigationPrintedPage(int index, bool chapter)
+{
+    return navigator.navigationPrintedPage(index, chapter);
+}
+
+QString ReaderSession::displayPageLabel(int absolute, const QString &style) const
+{
+    return navigator.displayPageLabel(absolute, style);
+}
+
+QString ReaderSession::displayBookPosition(const QString &style) const
+{
+    return navigator.displayBookPosition(style);
+}
+
+void ReaderSession::chapterBoundaryActions(
+        int index, std::function<void(QVector<ChapterBoundaryAction>)> finished)
+{
+    const auto links = frame.chapters;
+    if (index < 0 || index >= links.size() || links[index].position.isEmpty() || !scheduler.lease())
+        return;
+    const auto engine = scheduler.engine();
+    const auto lease = scheduler.lease();
+    const auto job = scheduler.revision();
+    const QPointer<ReaderSession> guard(this);
+    EngineScheduler::enqueue([engine, lease, job, guard, links, index, finished] {
+        if (lease->revoked())
+            return;
+        EngineJob activity;
+        const auto original = engine->mainTextMarks;
+        auto hints = engine->mainTextHints();
+        bool hintsDeferred = false;
+        if (!engine->validMainTextRange(hints.first, hints.second, &hintsDeferred))
+            hints.second.clear();
+        QVector<ChapterBoundaryAction> actions;
+        for (bool start : { true, false }) {
+            if (hintsDeferred)
+                break;
+            const auto key = start ? "start" : "end";
+            for (bool reset : { false, true }) {
+                bool deferred = false;
+                auto marks = original;
+                if (reset) {
+                    if (!marks.contains(key))
+                        continue;
+                    marks.remove(key);
+                } else {
+                    const auto &link = links[index];
+                    const auto entryStart =
+                            engine->chapterBoundaryPosition(links, index, &deferred);
+                    if (entryStart.isEmpty() || deferred)
+                        continue;
+                    const auto anchor =
+                            start ? entryStart : engine->afterChapter(links, index, &deferred);
+                    if (anchor.isNull() || deferred
+                        || (!start && !engine->validMainTextRange(entryStart, anchor, &deferred)))
+                        continue;
+                    marks[key] = qt::object({ { "index", index },
+                                              { "title", link.title },
+                                              { "position", link.position },
+                                              { "anchor", anchor } });
+                }
+                const auto anchor = [&marks](const char *side, const QString &fallback) {
+                    const auto mark = marks.value(side).toObject();
+                    return mark.contains("anchor") ? mark.value("anchor").toString() : fallback;
+                };
+                const auto first = anchor("start", hints.first);
+                if (start && !reset && marks.contains("end")) {
+                    const auto oldStart =
+                            original.value("start").toObject().value("anchor").toString();
+                    // A later start begins a new range, even inside the previous range.
+                    const bool startsLater = !oldStart.isEmpty()
+                            && engine->validMainTextRange(oldStart, first, &deferred);
+                    const bool fits = startsLater || deferred
+                            || engine->validMainTextRange(first, anchor("end", hints.second),
+                                                          &deferred);
+                    if (deferred)
+                        continue;
+                    if (startsLater || !fits)
+                        marks.remove("end");
+                }
+                if (!engine->validMainTextRange(first, anchor("end", hints.second), &deferred))
+                    continue;
+                actions.append({ start, reset, [guard, job, original, marks] {
+                                    if (!guard || !guard->scheduler.current(job)
+                                        || guard->mainTextMarks() != original)
+                                        return false;
+                                    guard->applyChapterMarks(marks);
+                                    return true;
+                                } });
+            }
+        }
+        EngineScheduler::deliver([guard, job, actions, finished] {
+            if (guard && guard->scheduler.current(job))
+                finished(actions);
+        });
+    });
+}
+
+void ReaderSession::applyChapterMarks(const QJsonObject &marks)
+{
+    frame.state["main_text_marks"] = marks;
+    const auto engine = scheduler.engine();
+    const auto lease = scheduler.lease();
+    EngineScheduler::enqueue([engine, lease, marks] {
+        if (!lease->revoked())
+            engine->mainTextMarks = marks;
+    });
+    request();
+}
+
+void ReaderSession::retryImage(int resource)
+{
+    if (resource < 0 || running || retiring || navigator.hasPendingTurn())
+        return;
+    if (retryRevision != scheduler.revision())
+        imageRetries.clear();
+    retryRevision = scheduler.revision();
+    if (!imageRetries.contains(resource))
+        imageRetries.append(resource);
+    loadImages();
 }
 
 void ReaderSession::loadImages()
 {
-    if (retiring || running || pendingTurn || loadingImage || !openingResult_.ready()
-        || frame.resources.value("pending_images").toInt() == 0 || !frame.error.isEmpty())
+    if (retryRevision != scheduler.revision())
+        imageRetries.clear();
+    if (retiring || running || navigator.hasPendingTurn() || loadingImage || !scheduler.active()
+        || !openingResult_.ready()
+        || (imageRetries.isEmpty() && frame.resources.value("pending_images").toInt() == 0)
+        || !frame.error.isEmpty())
         return;
+    // First publish the loading state. The next pass does the transfer, so
+    // even a slow retry gives immediate feedback and cannot be queued twice.
+    const int retry = imageRetries.isEmpty() ? -1 : imageRetries.takeFirst();
     loadingImage = true;
-    const auto engine = engine_;
-    const auto latest = newest;
-    const auto job = revision;
+    const auto engine = scheduler.engine();
+    const auto latest = scheduler.frames();
+    const auto job = scheduler.revision();
     QPointer<ReaderSession> guard(this);
-    const auto lease = lease_;
+    const auto lease = scheduler.lease();
     const auto positions = positions_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
+    const auto markup = markupQueries.request();
+    const auto markupGeneration = markupQueries.generation();
     const bool preview = preview_;
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, engine, latest, job, lease, preview, positions, markup, markupGeneration] {
-                EngineJob activity;
-                ReaderFrame result;
-                bool loaded = false;
-                if (latest->load() == job) {
-                    const bool timing = diagnosticsActive();
-                    QElapsedTimer timer;
-                    if (timing)
-                        timer.start();
-                    loaded = engine->loadNextImage();
-                    if (loaded && latest->load() == job)
-                        result = capture(*engine, positions, false, markup, markupGeneration);
-                    if (loaded && timing)
-                        diagnostic("image-load-end",
-                                   { { "elapsed_ms", double(timer.elapsed()) },
-                                     { "current", latest->load() == job },
-                                     { "failed", !engine->resourceError().isEmpty() } },
-                                   false);
-                }
-                // Every loaded image invalidates page pixels. Refill once the batch is
-                // complete, after handing over the current frame, rather than redrawing
-                // neighbours that the next image will immediately invalidate.
-                const bool refill = loaded && !preview && result.error.isEmpty()
-                        && result.resources.value("pending_images").toInt() == 0
-                        && latest->load() == job;
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, loaded, result = std::move(result), job, lease] {
-                            if (!guard) {
-                                return;
-                            }
-                            guard->completeFrameMarkup(
-                                    std::move(result), job, lease,
-                                    [guard, loaded, job, lease](ReaderFrame result) {
-                                        if (!guard || guard->lease_ != lease)
-                                            return;
-                                        guard->loadingImage = false;
-                                        if (loaded && !guard->running && job == guard->revision) {
-                                            guard->frame = result;
-                                            if (guard->updated)
-                                                guard->updated();
-                                        }
-                                        if (guard && (loaded || job != guard->revision))
-                                            guard->loadImages();
-                                    });
-                        },
-                        Qt::QueuedConnection);
-                if (refill) {
-                    prepareNeighbours(*engine, 1, [latest, job] { return latest->load() == job; });
-                    const auto resources = engine->resourceStats();
-                    const auto cachedPages = engine->cachedPages();
-                    kobalt::qt::invoke(
-                            qApp,
-                            [guard, resources, cachedPages, job, lease] {
-                                if (!guard || guard->lease_ != lease || guard->running
-                                    || guard->revision != job)
-                                    return;
-                                guard->frame.resources = resources;
-                                guard->frame.state["cached_pages"] = cachedPages;
+    EngineScheduler::enqueue([guard, engine, latest, job, lease, preview, positions, markup, retry,
+                              markupGeneration, printed = usePublisherPageNumbers] {
+        EngineJob activity;
+        ReaderFrame result;
+        bool loaded = false;
+        const auto current = [latest, job, lease] {
+            return latest->load() == job && !lease->revoked();
+        };
+        if (current()) {
+            const bool timing = diagnosticsActive();
+            QElapsedTimer timer;
+            if (timing)
+                timer.start();
+            loaded = retry >= 0 ? engine->retryImage(retry) : engine->loadNextImage(current);
+            if (loaded && current())
+                result = capture(*engine, positions, false, markup, markupGeneration, printed);
+            if (loaded && timing && retry < 0)
+                diagnostic("image-load-end",
+                           { { "elapsed_ms", double(timer.elapsed()) },
+                             { "current", current() },
+                             { "failed", !engine->resourceError().isEmpty() } },
+                           false);
+        }
+        // Every loaded image invalidates page pixels. Refill once the batch is
+        // complete, after handing over the current frame, rather than redrawing
+        // neighbours that the next image will immediately invalidate.
+        const bool refill = loaded && !preview && result.error.isEmpty()
+                && result.resources.value("pending_images").toInt() == 0 && current();
+        EngineScheduler::deliver([guard, loaded, refill, result = std::move(result), job, lease,
+                                  retry] {
+            if (!guard) {
+                return;
+            }
+            guard->completeFrameMarkup(
+                    std::move(result), job, lease,
+                    [guard, loaded, refill, job, lease, retry](ReaderFrame result) {
+                        if (!guard || guard->scheduler.lease() != lease)
+                            return;
+                        guard->loadingImage = false;
+                        if (lease->revoked())
+                            return;
+                        if (loaded && !guard->running && job == guard->scheduler.revision()) {
+                            guard->frame = result;
+                            if (guard->updated)
+                                guard->updated();
+                        }
+                        if (guard) {
+                            if (refill && guard->imageRetries.isEmpty()
+                                && job == guard->scheduler.revision())
+                                guard->openingPipeline.resumeIdleWork(1, job);
+                            else if (loaded || retry >= 0 || job != guard->scheduler.revision())
                                 guard->loadImages();
-                                if (guard->idle && !guard->running && !guard->loadingImage)
-                                    guard->idle();
-                            },
-                            Qt::QueuedConnection);
-                }
-            },
-            Qt::QueuedConnection);
-}
-
-void ReaderSession::resumeIdleWork(int direction, quint64 job)
-{
-    if (running || pendingTurn || retiring || revision != job || !frame.error.isEmpty())
-        return;
-    loadImages();
-    if (loadingImage || preview_ || !openingResult_.ready() || !lease_ || lease_->revoked())
-        return;
-    const auto engine = engine_;
-    const auto latest = newest;
-    const auto lease = lease_;
-    const auto neighbours = std::make_shared<NeighbourJob>(neighbourJobs);
-    QPointer<ReaderSession> guard(this);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [engine, latest, direction, job, guard, lease, neighbours] {
-                EngineJob activity;
-                const bool timing = diagnosticsActive();
-                QElapsedTimer timer;
-                if (timing)
-                    timer.start();
-                prepareNeighbours(*engine, direction,
-                                  [latest, job] { return latest->load() == job; });
-                if (timing)
-                    diagnostic("neighbours-end",
-                               { { "elapsed_ms", double(timer.elapsed()) },
-                                 { "completed", latest->load() == job } },
-                               false);
-                // Drawing a neighbour can discover deferred images. Publish them now
-                // so they load before that page is requested.
-                const auto resources = engine->resourceStats();
-                const auto cachedPages = engine->cachedPages();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, resources, cachedPages, job, lease] {
-                            if (!guard || guard->lease_ != lease || guard->running
-                                || guard->revision != job)
-                                return;
-                            guard->frame.resources = resources;
-                            guard->frame.state["cached_pages"] = cachedPages;
-                            guard->loadImages();
-                            if (guard->idle && !guard->running && !guard->loadingImage)
-                                guard->idle();
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+                        }
+                    });
+        });
+    });
 }
 
 RenderProgress ReaderSession::renderProgress() const
@@ -2101,7 +1612,7 @@ void ReaderSession::beginRenderProgress(RenderReason reason)
     renderProgress_ = {};
     renderProgress_.active = true;
     renderProgress_.reason = reason;
-    renderProgress_.revision = revision;
+    renderProgress_.revision = scheduler.revision();
     renderTimer.start();
     if (renderProgressChanged)
         renderProgressChanged();
@@ -2117,19 +1628,48 @@ void ReaderSession::clearRenderProgress()
         renderProgressChanged();
 }
 
-void ReaderSession::request(bool appearanceChange, RenderReason reason)
+void ReaderSession::request(RequestKind kind, RenderReason reason)
 {
+    const bool appearanceChange = kind != RequestKind::Navigation;
+    if (openingPreview_ && appearanceChange) {
+        int choice = 0;
+        if (desiredSize == openingPreview_->size) {
+            const int pixels = desired.value("font_pixels").toInt();
+            const auto face = desired.value("font_face").toString();
+            auto changed = frame.state;
+            if (pixels != frame.state.value("font_pixels").toInt() && pixels >= minimumFontPixels()
+                && pixels <= maximumFontPixels()) {
+                changed["font_pixels"] = pixels;
+                choice = pixels;
+            } else if (!face.isEmpty() && face != frame.state.value("font_face").toString()) {
+                changed["font_face"] = face;
+                choice = -1 - openingPreview_->faces.indexOf(face);
+            }
+            if (choice && !appearance::same(changed, desired))
+                choice = 0;
+        }
+        openingPreview_->fontChoice.store(choice);
+        return;
+    }
     cancelPendingTurn();
     turning = false;
     if (appearanceChange) {
+        fullDocumentPending_ = false;
         layoutReady_ = false;
-        newestLayout->fetch_add(1);
-        interruptSearch();
+        scheduler.invalidateLayout();
+        // Hybrid's switch to the whole book keeps the layout it has timed.
+        if (kind == RequestKind::Reflow) {
+            layoutClock_.start();
+            layoutReadyMilliseconds_ = -1;
+            ++layoutStarts_;
+            if (!preview_)
+                scheduler.engine()->progress->reset();
+        }
+        searchService.interrupt();
     } else {
         cancelSearch();
     }
-    ++revision;
-    newest->store(revision);
+    scheduler.advance();
     QPointer<ReaderSession> guard(this);
     if (appearanceChange || renderProgress_.active)
         beginRenderProgress(appearanceChange ? reason : renderProgress_.reason);
@@ -2139,23 +1679,44 @@ void ReaderSession::request(bool appearanceChange, RenderReason reason)
         dispatch();
 }
 
-void ReaderSession::dispatch(bool pageTurn)
+// A resize can supersede an edit, so compare the displayed settings. Automatic
+// landscape columns and pixel-only edits leave the grace period alone.
+static bool paginationChanged(const QJsonObject &before, const QJsonObject &after)
+{
+    for (const auto *key : appearance::keys) {
+        const QLatin1String name(key);
+        if (name == "columns" && after.value("two_columns_landscape").toBool())
+            continue;
+        if (name != "dark_mode" && name != "weight_steps" && name != "normalize_text_colors"
+            && before.value(name) != after.value(name))
+            return true;
+    }
+    return false;
+}
+
+void ReaderSession::dispatch(bool pageTurn, std::function<void()> afterFrame)
 {
     running = true;
     turning = pageTurn;
     const auto positions = positions_;
-    const auto markup = markupRequest_;
-    const auto markupGeneration = markupGeneration_;
-    const auto requested = desired;
-    const auto size = desiredSize;
-    const auto anchor = std::exchange(destination, {});
-    const auto delta = std::exchange(pageDelta, 0);
-    const auto target = std::exchange(pageTarget, -1);
-    const auto job = revision;
-    auto engine = engine_;
+    const auto markup = markupQueries.request();
+    const auto markupGeneration = markupQueries.generation();
+    auto navigation = navigator.takeTarget();
+    const bool keepLayout = navigation.keepLayout && !navigation.anchor.isEmpty();
+    const bool swapToFull =
+            !keepLayout && std::exchange(fullDocumentPending_, false) && desiredChapterMode < 0;
+    if (swapToFull)
+        adoptingFullDocument_ = true;
+    // A ready notification is only a try. Keep it local to this job until
+    // adoption succeeds, so a superseded try cannot request a full load.
+    RenderLayout layout{ desired, desiredSize, desiredChapterMode, swapToFull,
+                         std::move(navigation) };
+    const auto job = scheduler.revision();
+    auto engine = scheduler.engine();
     QPointer<ReaderSession> guard(this);
-    const auto lease = lease_;
-    const auto latest = newest;
+    const auto lease = scheduler.lease();
+    const auto latest = scheduler.frames();
+    const auto layouts = scheduler.layouts();
     const auto progress = [guard, job, lease, latest, painted = QElapsedTimer(),
                            previousStage = OpeningStage::Styles,
                            previousPercent = -1](OpeningStage stage, int percent) mutable {
@@ -2174,157 +1735,188 @@ void ReaderSession::dispatch(bool pageTurn)
         previousStage = stage;
         previousPercent = percent;
         painted.start();
-        kobalt::qt::invoke(
-                qApp,
-                [guard, job, lease, stage, percent] {
-                    if (!guard || guard->revision != job || guard->lease_ != lease || !lease
-                        || lease->revoked() || !guard->renderProgress_.active
-                        || guard->renderProgress_.revision != job)
-                        return;
-                    auto &current = guard->renderProgress_;
-                    if (current.stage == stage && current.percent == percent)
-                        return;
-                    current.stage = stage;
-                    current.percent = percent;
-                    if (guard->renderProgressChanged)
-                        guard->renderProgressChanged();
-                },
-                Qt::QueuedConnection);
+        EngineScheduler::deliver([guard, job, lease, stage, percent] {
+            if (!guard || !guard->scheduler.matches(job, lease) || !lease || lease->revoked()
+                || !guard->renderProgress_.active || guard->renderProgress_.revision != job)
+                return;
+            auto &current = guard->renderProgress_;
+            if (current.stage == stage && current.percent == percent)
+                return;
+            current.stage = stage;
+            current.percent = percent;
+            if (guard->renderProgressChanged)
+                guard->renderProgressChanged();
+        });
     };
     if (diagnosticsActive())
-        diagnostic("render-queued", { { "render_id", double(job) }, { "delta", delta } }, false);
-    kobalt::qt::invoke(
-            engineWorker(),
-            [guard, engine, requested, size, anchor, delta, target, job, lease, progress, positions,
-             markup, markupGeneration] {
-                EngineJob activity;
-                const bool timing = diagnosticsActive();
-                QElapsedTimer timer;
-                if (timing)
-                    timer.start();
-                if (timing)
-                    diagnostic("render-start",
-                               { { "render_id", double(job) },
-                                 { "page_turn", delta != 0 },
-                                 { "jump", !anchor.isEmpty() || target >= 0 } },
-                               delta == 0);
-                const auto before = engine->state();
-                const auto oldSize = engine->viewport();
-                const auto oldPage = engine->page();
-                const auto oldImage = engine->cachedImageKey(oldPage);
-                const int turned = engine->turnTarget(oldPage, delta);
-                ReaderFrame result;
-                bool appearanceChanged = false;
-                // Turns carry the last requested settings. Only a settings or viewport
-                // change needs validation and application; rotation can change the latter
-                // without opening the menu.
-                const bool unchanged = appearance::same(before, requested) && oldSize == size;
-                if (!unchanged
-                    && !engine->applyAppearance(kobalt::appearance::Patch(requested), size,
-                                                progress))
-                    result.error = strings::get("error.could_not_update_text");
-                else {
-                    appearanceChanged = !unchanged
-                            && (!appearance::same(before, engine->state())
-                                || oldSize != engine->viewport());
-                    if (!anchor.isEmpty() && !engine->goTo(anchor))
-                        result.error = strings::get("error.could_not_find_that_passage");
-                    else if (target >= 0)
-                        engine->go(target);
-                    else if (delta)
-                        engine->go(appearanceChanged ? engine->turnTarget(engine->page(), delta)
-                                                     : turned);
-                }
-                const auto error = result.error;
-                // The panel needs far longer to draw a page than the engine does. Hand
-                // the frame over first and prepare the neighbour pages after it.
-                result = capture(*engine, positions, false, markup, markupGeneration);
-                if (!error.isEmpty())
-                    result.error = error;
-                if (!appearanceChanged && anchor.isEmpty() && result.error.isEmpty()
-                    && qAbs(delta) == 1 && engine->page() == turned && turned != oldPage)
-                    result.turnDirection = delta;
-                if (result.turnDirection && oldImage
-                    && engine->preparedDamage(oldImage, result.image.cacheKey(), &result.damage))
-                    result.damageFrom = oldImage;
-                if (timing)
-                    diagnostic("render-end",
-                               { { "render_id", double(job) },
-                                 { "page", engine->page() },
-                                 { "elapsed_ms", double(timer.elapsed()) },
-                                 { "failed", !result.error.isEmpty() } },
-                               result.error.isEmpty() ? DiagnosticSeverity::Activity
-                                                      : DiagnosticSeverity::Error);
-                else if (!result.error.isEmpty())
-                    // Release logging records failed renders only, not every page.
-                    diagnostic("render-end", { { "failed", true } }, DiagnosticSeverity::Error);
-                result.renderId = job;
-                const bool failed = !result.error.isEmpty();
-                kobalt::qt::invoke(
-                        qApp,
-                        [guard, result = std::move(result), job, lease, delta, failed] {
-                            if (!guard) {
+        diagnostic("render-queued",
+                   { { "render_id", double(job) }, { "delta", layout.navigation.delta } }, false);
+    EngineScheduler::enqueue([guard, engine, layout = std::move(layout), job, lease, latest,
+                              layouts, progress, positions, markup, markupGeneration, afterFrame,
+                              printed = usePublisherPageNumbers] {
+        const auto &navigation = layout.navigation;
+        const int delta = navigation.delta;
+        EngineJob activity;
+        const bool timing = diagnosticsActive();
+        QElapsedTimer timer;
+        if (timing)
+            timer.start();
+        if (timing)
+            diagnostic("render-start",
+                       { { "render_id", double(job) },
+                         { "page_turn", delta != 0 },
+                         { "jump",
+                           !navigation.anchor.isEmpty() || navigation.page >= 0
+                                   || navigation.fraction >= 0 } },
+                       delta == 0);
+        const auto current = [latest, job, lease] {
+            return latest->load() == job && lease && !lease->revoked();
+        };
+        EngineSlowdownScope slowdown(true, [&current] { return !current(); });
+        const auto move = layout.apply(*engine, job, progress, current);
+        // What the render spent before the frame: the appearance, the
+        // turn or the jump. The rest is the capture of the frame.
+        const double movedMs = timing ? timer.nsecsElapsed() / 1e6 : 0;
+        // The panel needs far longer to draw a page than the engine does. Hand
+        // the frame over first and prepare the neighbour pages after it.
+        QJsonObject captureTimes;
+        // Whether idle time drew the page that this render shows.
+        const bool imageCached = timing && engine->cachedImageKey(engine->page()) != 0;
+        auto result = capture(*engine, positions, false, markup, markupGeneration, printed,
+                              timing ? &captureTimes : nullptr);
+        const double capturedMs = timing ? timer.nsecsElapsed() / 1e6 - movedMs : 0;
+        if (!move.error.isEmpty())
+            result.error = move.error;
+        if (result.error.isEmpty())
+            result.turnDirection = move.turnDirection(*engine);
+        if (result.turnDirection && move.oldImage
+            && engine->preparedDamage(move.oldImage, result.image.cacheKey(), &result.damage))
+            result.damageFrom = move.oldImage;
+        slowdown.checkpoint();
+        if (timing)
+            diagnostic("render-end",
+                       { { "render_id", double(job) },
+                         { "emulated_wait_ms", slowdown.addedMilliseconds() },
+                         { "page", engine->page() },
+                         { "cached_pages", engine->cachedPages() },
+                         { "loaded_pages", engine->pages() },
+                         { "resources", result.resources },
+                         { "book_fraction", engine->bookFraction() },
+                         { "move_ms", movedMs },
+                         { "capture_ms", capturedMs },
+                         { "capture", captureTimes },
+                         { "image_cached", imageCached },
+                         { "damage_prepared", result.damageFrom != 0 },
+                         { "elapsed_ms", double(timer.elapsed()) },
+                         { "failed", !result.error.isEmpty() } },
+                       result.error.isEmpty() ? DiagnosticSeverity::Activity
+                                              : DiagnosticSeverity::Error);
+        else if (!result.error.isEmpty())
+            // Release logging records failed renders only, not every page.
+            diagnostic("render-end", { { "failed", true } }, DiagnosticSeverity::Error);
+        result.renderId = job;
+        const bool failed = !result.error.isEmpty();
+        EngineScheduler::deliver([guard, result = std::move(result), job, lease, delta, failed,
+                                  afterFrame, layouts, adopted = move.adopted] {
+            // Results of queries that ran before this render
+            // reached the GUI before this frame and describe
+            // the chapter that is still shown. Once the whole
+            // book is adopted, every later result must come
+            // from it. A refused switch keeps the chapter
+            // layout and its results.
+            if (adopted)
+                layouts->fetch_add(1);
+            if (!guard) {
+                return;
+            }
+            guard->completeFrameMarkup(
+                    std::move(result), job, lease,
+                    [guard, job, lease, delta, failed, afterFrame](ReaderFrame result) {
+                        if (!guard || guard->scheduler.lease() != lease)
+                            return;
+                        guard->running = false;
+                        guard->turning = false;
+                        if (!lease || lease->revoked()) {
+                            guard->clearRenderProgress();
+                            return;
+                        }
+                        // Do not flash intermediate layouts while newer settings wait.
+                        if (job != guard->scheduler.revision()) {
+                            guard->dispatch(false, afterFrame);
+                            return;
+                        }
+                        if (!failed && !guard->preview_ && result.state.contains("book_fraction")
+                            && renderingMode::countsInBackground()) {
+                            if (result.turnDirection)
+                                guard->openingPipeline.pageTurned();
+                            else if (guard->renderProgress_.active
+                                     && (guard->viewportEditPending_
+                                         || paginationChanged(guard->frame.state, result.state)))
+                                guard->openingPipeline.appearanceChanged();
+                        }
+                        guard->frame = result;
+                        // Count only turns that reached the displayed frame. A chapter
+                        // switch can deliver one turn with unrelated page numbers.
+                        if (result.turnDirection && guard->temporaryTypography()) {
+                            if (result.turnDirection > 0)
+                                ++guard->benchmarkForwardTurns_;
+                            else
+                                ++guard->benchmarkBackwardTurns_;
+                        }
+                        // Explicit mode is pending intent, not the mode of
+                        // completed frames. Later requests use that frame.
+                        guard->desiredChapterMode = -1;
+                        guard->adoptingFullDocument_ = false;
+                        guard->viewportEditPending_ = false;
+                        if (diagnosticsActive())
+                            diagnostic("frame-ready",
+                                       { { "render_id", double(job) }, { "page", guard->page() } },
+                                       false);
+                        // A rejected jump or appearance edit can retain a
+                        // usable layout while reporting the command error.
+                        guard->layoutReady_ =
+                                !result.image.isNull() && result.state.value("pages").toInt() > 0;
+                        // This is the latest request. Keep the values the engine
+                        // resolved, including the pixel gap for the new font size.
+                        guard->desired = result.state;
+                        if (failed)
+                            guard->cancelPendingTurn();
+                        guard->clearRenderProgress();
+                        if (!guard || guard->scheduler.lease() != lease)
+                            return;
+                        if (afterFrame && !lease->revoked()) {
+                            afterFrame();
+                            if (!guard || guard->scheduler.lease() != lease || guard->running
+                                || guard->scheduler.revision() != job)
                                 return;
-                            }
-                            guard->completeFrameMarkup(
-                                    std::move(result), job, lease,
-                                    [guard, job, lease, delta, failed](ReaderFrame result) {
-                                        if (!guard || guard->lease_ != lease)
-                                            return;
-                                        guard->running = false;
-                                        guard->turning = false;
-                                        // Do not flash intermediate layouts while newer settings wait.
-                                        if (job != guard->revision) {
-                                            guard->dispatch();
-                                            return;
-                                        }
-                                        guard->frame = result;
-                                        if (diagnosticsActive())
-                                            diagnostic("frame-ready",
-                                                       { { "render_id", double(job) },
-                                                         { "page", guard->page() } },
-                                                       false);
-                                        // A rejected jump or appearance edit can retain a
-                                        // usable layout while reporting the command error.
-                                        guard->layoutReady_ = !result.image.isNull()
-                                                && result.state.value("pages").toInt() > 0;
-                                        if (!result.error.isEmpty())
-                                            guard->desired = result.state;
-                                        if (failed)
-                                            guard->cancelPendingTurn();
-                                        guard->clearRenderProgress();
-                                        if (!guard)
-                                            return;
-                                        if (guard->updated)
-                                            guard->updated();
-                                        if (guard) {
-                                            guard->startPendingSearch();
-                                        }
-                                        // Let the event loop compose this frame before starting the buffered
-                                        // turn. The callback can open controls, change layout or close first.
-                                        if (guard && guard->pendingTurn && guard->revision == job) {
-                                            QTimer::singleShot(0, guard, [guard, job, lease] {
-                                                if (!guard || guard->lease_ != lease
-                                                    || guard->revision != job)
-                                                    return;
-                                                const int direction =
-                                                        std::exchange(guard->pendingTurn, 0);
-                                                if (direction && guard->canTurn()
-                                                    && !guard->turn(direction)
-                                                    && guard->turnBoundary)
-                                                    guard->turnBoundary(direction);
-                                                if (guard && guard->revision == job)
-                                                    guard->resumeIdleWork(0, job);
-                                            });
-                                        }
-                                        // Start refill after the GUI has painted this frame. Drawing and
-                                        // comparing future pages must not compete with the requested paint.
-                                        if (guard && !guard->pendingTurn && !failed)
-                                            guard->resumeIdleWork(delta, job);
-                                    });
-                        },
-                        Qt::QueuedConnection);
-            },
-            Qt::QueuedConnection);
+                        }
+                        if (guard->updated)
+                            guard->updated();
+                        if (guard) {
+                            guard->searchService.startPending();
+                        }
+                        // Let the event loop compose this frame before starting the buffered
+                        // turn. The callback can open controls, change layout or close first.
+                        if (guard && guard->navigator.hasPendingTurn()
+                            && guard->scheduler.revision() == job) {
+                            QTimer::singleShot(0, guard, [guard, job, lease] {
+                                if (!guard || guard->scheduler.lease() != lease
+                                    || guard->scheduler.revision() != job)
+                                    return;
+                                const int direction = guard->navigator.takePendingTurn();
+                                if (direction && guard->canTurn() && !guard->turn(direction)
+                                    && guard->turnBoundary)
+                                    guard->turnBoundary(direction);
+                                if (guard && guard->scheduler.revision() == job)
+                                    guard->openingPipeline.resumeIdleWork(0, job);
+                            });
+                        }
+                        // Start refill after the GUI has painted this frame. Drawing and
+                        // comparing future pages must not compete with the requested paint.
+                        if (guard && !guard->navigator.hasPendingTurn() && !failed)
+                            guard->openingPipeline.resumeIdleWork(delta, job);
+                    });
+        });
+    });
 }
 } // namespace kobalt

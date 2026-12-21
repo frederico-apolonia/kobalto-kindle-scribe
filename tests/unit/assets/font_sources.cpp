@@ -1,0 +1,275 @@
+#include "assets/assets.h"
+#include "assets/font_catalog.h"
+#include "assets/system_fonts.h"
+#include "engine/blaze/adapter/engine_document.h"
+#include "reader_inputs.h"
+#include "font_fixtures.h"
+#include "support/qt_compat.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <lvfntman.h>
+#include <algorithm>
+
+using namespace kobalt;
+
+static void expect(bool value, const char *message)
+{
+    if (!value)
+        qFatal("%s", message);
+}
+
+// Checks font-source precedence, KF/NV collection pairs and hidden KF rows that still render under their saved name.
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    expect(argc == 3, "supply a bundled font fixture and a book");
+    const QVector<ReadingFont> unordered{ { "Zeta", {}, FontOrigin::Recommended, {}, {} },
+                                          { "Personal", {}, FontOrigin::Sideloaded, {}, {} },
+                                          { "Alpha", {}, FontOrigin::Recommended, {}, {} },
+                                          { "Libron", {}, FontOrigin::Recommended, {}, {} },
+                                          { "System", {}, FontOrigin::BuiltIn, {}, {} },
+                                          { "Mono", {}, FontOrigin::Interface, {}, {} } };
+    const auto ordered = orderedReadingFonts(unordered);
+    const QStringList expectedOrder{ "Libron", "Alpha", "Zeta", "System", "Personal", "Mono" };
+    for (int index = 0; index < ordered.size(); ++index)
+        expect(ordered[index].family == expectedOrder[index],
+               "font pickers share source groups and Libron-first ordering");
+    const QVector<ReadingFont> variants{ { "NV Bitter", {}, FontOrigin::Interface, {}, {} },
+                                         { "KF Bitter", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "Amaron", {}, FontOrigin::Recommended, {}, {} },
+                                         { "KF Amaron", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "Sourcerer", {}, FontOrigin::Recommended, {}, {} },
+                                         { "KF Sourcerer", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "KF Unique", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "Other KF Bitter", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "KF Unrelated", {}, FontOrigin::Sideloaded, {}, {} },
+                                         { "Unrelated", {}, FontOrigin::Sideloaded, {}, {} } };
+    const auto families = [](const QVector<ReadingFont> &fonts) {
+        QStringList result;
+        for (const auto &font : fonts)
+            result.append(font.family);
+        return result;
+    };
+    const auto filtered = families(orderedReadingFonts(variants));
+    expect(!filtered.contains("KF Bitter") && !filtered.contains("KF Amaron")
+                   && !filtered.contains("KF Sourcerer"),
+           "equivalent NV and unprefixed collection counterparts hide KF rows");
+    expect(filtered.contains("KF Unique") && filtered.contains("Other KF Bitter")
+                   && filtered.contains("KF Unrelated") && filtered.contains("Unrelated"),
+           "KF-only and unrelated names remain available");
+    expect(families(orderedReadingFonts(variants, { "KF Bitter" })).contains("KF Bitter"),
+           "selected KF family remains an exact selectable row");
+    expect(families(orderedReadingFonts(variants, { "KF Bitter", "KF Sourcerer" }))
+                   .contains("KF Sourcerer"),
+           "reading and default selections can both remain visible");
+    expect(variants.size() == 10 && fontFamilyKey("KF Bitter") != fontFamilyKey("NV Bitter"),
+           "picker filtering neither mutates the catalog nor aliases saved font identity");
+    QTemporaryDir temporary;
+    expect(temporary.isValid(), "temporary directory");
+    const auto root = temporary.path();
+    for (const auto &directory : { "ebook-core", "system", "sideload" }) {
+        expect(QDir().mkpath(root + '/' + directory), "font source directory");
+        expect(QFile::copy(QString::fromLocal8Bit(argv[1]),
+                           root + '/' + directory + "/Regular.ttf"),
+               "copy bundled font fixture");
+    }
+    const auto previous = QDir::currentPath();
+    expect(QDir::setCurrent(root + "/system"), "select populated working directory");
+    expect(discoverReadingFonts(FontSources{}).isEmpty(),
+           "empty font sources must not scan working directory");
+    expect(QDir::setCurrent(previous), "restore working directory");
+    FontSources sources{ { root + "/ebook-core/Regular.ttf" },
+                         root + "/system",
+                         { root + "/sideload" } };
+    const auto file = sources.bundled.first();
+    const lString8 fontPath(file.toUtf8().constData());
+    expect(InitFontManager(lString8()) && fontMan->RegisterFont(fontPath),
+           "register variable font directly");
+    const auto eagerHash = fontMan->GetFontListHash(-1);
+    ShutdownFontManager();
+    expect(InitFontManager(lString8()), "initialize registration from catalog metadata");
+    std::shared_ptr<const LVFontFace> metadata;
+    QStringList inspectedFiles;
+    auto repeatedSources = sources;
+    repeatedSources.bundled += sources.bundled;
+    const auto catalog =
+            discoverReadingFonts(repeatedSources, [&](const QString &path, FT_FaceRec_ *face) {
+                metadata = fontMan->InspectOpenFont(lString8(path.toUtf8().constData()), face);
+                inspectedFiles.append(path);
+            });
+    expect(inspectedFiles == sources.bundled,
+           "only the selected copy of each file is passed to the engine");
+    expect(QFile::remove(file), "remove the test copy after catalog discovery");
+    expect(metadata && fontMan->RegisterInspectedFont(*metadata),
+           "register inspected metadata after the font file and catalog library are gone");
+    expect(fontMan->GetFontListHash(-1) == eagerHash,
+           "catalog and direct registration give the same variable-font cache hash");
+    ShutdownFontManager();
+    expect(catalog.size() == 1, "duplicate families respect source precedence");
+    expect(catalog.first().origin == FontOrigin::Recommended,
+           "bundled reading font takes precedence");
+    expect(catalog.first().files == sources.bundled,
+           "lower-priority files do not mix with bundled family");
+    sources.bundled.clear();
+    auto system = discoverReadingFonts(sources);
+    expect(system.size() == 1 && system.first().origin == FontOrigin::BuiltIn,
+           "explicit system source takes precedence over sideload");
+    QFile original(root + "/system/Regular.ttf");
+    expect(original.open(QIODevice::ReadOnly), "read system font before wrapping");
+    const auto wrapped = "QTD" + qCompress(original.readAll());
+    original.close();
+    expect(original.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                   && original.write(wrapped) == wrapped.size(),
+           "wrap system font as Kobo firmware does");
+    original.close();
+    kobalt::FontCopies copies;
+    sources.systemFiles = systemFontFiles(sources.systemDirectory, copies);
+    sources.systemDirectory.clear();
+    system = discoverReadingFonts(sources);
+    expect(system.size() == 1 && system.first().origin == FontOrigin::BuiltIn
+                   && system.first().files == sources.systemFiles,
+           "decoded firmware font remains built-in and takes precedence over sideload");
+    const auto systemFamily = system.first().family;
+    auto inputs = test::readerFonts();
+    inputs.sources.systemFiles = sources.systemFiles;
+    const auto kfDirectory = root + "/kf-fonts";
+    expect(QDir().mkpath(kfDirectory), "create KF font fixture directory");
+    expect(test::renamedFontFixture(
+                   test::readerAssets().file("fonts/ebook-supplemental/NV_Bitter-Regular.ttf"),
+                   kfDirectory + "/KF_Bitter.ttf", "NV Bitter", "KF Bitter"),
+           "create name-only KF catalog fixture");
+    expect(test::renamedFontFixture(
+                   test::readerAssets().file("fonts/ebook-supplemental/NV_Bitter-Regular.ttf"),
+                   kfDirectory + "/KF_Libron.ttf", "NV Bitter", "KF Libron"),
+           "create registered legacy family for a live font choice");
+    // Optional core fonts can be absent from the installed bundle.
+    auto &bundled = inputs.sources.bundled;
+    bundled.erase(std::remove_if(bundled.begin(), bundled.end(),
+                                 [](const QString &path) {
+                                     return QFileInfo(path).fileName().startsWith("Libron-");
+                                 }),
+                  bundled.end());
+    {
+        // A font manager restart reuses the last discovery only while the font files are unchanged.
+        QTemporaryDir sideloads;
+        expect(sideloads.isValid(), "create sideload directory for restarts");
+        const auto bitter =
+                test::readerAssets().file("fonts/ebook-supplemental/NV_Bitter-Regular.ttf");
+        auto restarted = inputs;
+        QTemporaryDir deviceFonts;
+        expect(deviceFonts.isValid(), "create the device font folder");
+        restarted.sources.sideloadDirectories = QStringList{ sideloads.path(), deviceFonts.path() };
+        const auto catalog = [&] {
+            EngineDocument document(restarted);
+            return families(document.fontCatalog());
+        };
+        expect(test::renamedFontFixture(bitter, sideloads.filePath("one.ttf"), "NV Bitter",
+                                        "Side Font"),
+               "create first sideloaded font");
+        expect(catalog().contains("Side Font"), "first start finds the sideloaded font");
+        expect(test::renamedFontFixture(bitter, deviceFonts.filePath("two.ttf"), "NV Bitter",
+                                        "Side Next"),
+               "add a sideloaded font between starts");
+        const auto added = catalog();
+        expect(added.contains("Side Font") && added.contains("Side Next"),
+               "restart finds a sideloaded font added after the last start");
+        expect(catalog() == added, "restart without changes keeps the catalog");
+        expect(QFile::remove(deviceFonts.filePath("two.ttf"))
+                       && test::renamedFontFixture(bitter, deviceFonts.filePath("two.ttf"),
+                                                   "NV Bitter", "Side Swap"),
+               "replace a sideloaded font in place");
+        const auto replaced = catalog();
+        expect(replaced.contains("Side Swap") && !replaced.contains("Side Next"),
+               "restart reads a sideloaded font replaced under the same name and size");
+    }
+    inputs.sources.sideloadDirectories = QStringList{ kfDirectory };
+    EngineDocument model(inputs);
+    bool registered = false;
+    for (const auto &font : model.fontCatalog()) {
+        if (font.family == systemFamily) {
+            registered = font.origin == FontOrigin::BuiltIn && font.files == sources.systemFiles;
+        }
+    }
+    for (const auto *family : { monospaceFontFace, mathFontFace }) {
+        bool previewable = false;
+        for (const auto &font : model.fontCatalog())
+            previewable |= font.family == family && !font.files.isEmpty();
+        expect(previewable, "bundled fallback family has files for its font-name preview");
+    }
+    expect(registered, "engine registers the prepared font as built-in");
+    QFile book(QString::fromLocal8Bit(argv[2]));
+    expect(book.open(QIODevice::ReadOnly), "open book fixture");
+    QString error;
+    expect(model.open(book.readAll(), QSize(800, 1000),
+                      qt::object({ { "font_face", systemFamily } }), &error),
+           qPrintable(error));
+    expect(model.fontFace() == systemFamily && !model.image(model.page()).isNull(),
+           "prepared firmware font can be selected and render a book page");
+    expect(families(model.fontCatalog()).contains("KF Bitter")
+                   && !families(orderedReadingFonts(model.fontCatalog())).contains("KF Bitter"),
+           "hidden KF family remains registered in the rendering catalog");
+    book.seek(0);
+    expect(model.open(book.readAll(), QSize(800, 1000),
+                      qt::object({ { "font_face", "KF Bitter" },
+                                   { "default_font_face", "KF Bitter" } }),
+                      &error),
+           qPrintable(error));
+    expect(model.fontFace() == "KF Bitter"
+                   && model.state().value("font_face").toString() == "KF Bitter"
+                   && !model.image(model.page()).isNull(),
+           "saved KF choice retains its identity and renders");
+    expect(model.fontFaces().contains("KF Libron"), "legacy font is available in this bundle");
+    EngineDocument preview(inputs);
+    const appearance::Patch liveFont({ { "font_face", "KF Libron" } });
+    if (!preview.openPreview(model, QSize(800, 1000), &error, liveFont)) {
+        expect(preview.openPreview(model, QSize(800, 1000), &error), qPrintable(error));
+        expect(preview.applyAppearance(liveFont), "apply the registered face after opening");
+    }
+    expect(preview.fontFace() == "KF Libron", "cold preview preserves a live legacy font choice");
+    auto changed = sources;
+    changed.systemFiles.clear();
+    expect(!(changed == sources), "prepared font paths participate in source identity");
+    sources.systemFiles.clear();
+    auto sideload = discoverReadingFonts(sources);
+    expect(sideload.size() == 1 && sideload.first().origin == FontOrigin::Sideloaded,
+           "disabled system source leaves sideload");
+    qint64 sideloadBytes = 0;
+    for (const auto &file : sideload.first().files)
+        sideloadBytes += QFileInfo(file).size();
+    expect(sideloadBytes > 0 && sideload.first().bytes == sideloadBytes,
+           "a family reports the size of all its files");
+
+    const auto nested = root + "/nested";
+    QFile fixture(QString::fromLocal8Bit(argv[1]));
+    expect(fixture.open(QIODevice::ReadOnly), "read font fixture for nested folders");
+    const auto fontBytes = fixture.readAll();
+    const auto place = [&](const QString &relative, const QByteArray &bytes) {
+        const auto path = nested + '/' + relative;
+        expect(QDir().mkpath(QFileInfo(path).absolutePath()), "create nested font folder");
+        QFile file(path);
+        expect(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
+               "write nested font");
+        return path;
+    };
+    const QStringList found{ place("Root.ttf", fontBytes), place("Family/Regular.otf", fontBytes),
+                             place("Family/static/Bold.ttf", fontBytes) };
+    place("Family/static/deeper/Italic.ttf", fontBytes);
+    place(".hidden/Regular.ttf", fontBytes);
+    place("Family/._Regular.otf", fontBytes);
+    place("kobo/Encrypted.ttf", "QTE" + QByteArray(32, 'x'));
+    place("kobo/Compressed.ttf", "QTD" + qCompress(fontBytes));
+    expect(sideloadedFontFiles(nested) == found,
+           "sideload scan reaches two folder levels and skips hidden and wrapped fonts");
+    expect(QDir::setCurrent(nested), "select populated working directory");
+    expect(sideloadedFontFiles({}).isEmpty(),
+           "empty sideload source never scans working directory");
+    expect(QDir::setCurrent(previous), "restore working directory");
+    const auto nestedCatalog = discoverReadingFonts(FontSources{ {}, {}, { nested } });
+    expect(nestedCatalog.size() == 1 && nestedCatalog.first().origin == FontOrigin::Sideloaded
+                   && nestedCatalog.first().files == found,
+           "nested sideloaded files join one family");
+}

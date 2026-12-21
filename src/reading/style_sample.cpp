@@ -1,12 +1,13 @@
 #include "style_sample.h"
-#include "engine/crengine/engine_worker.h"
-#include "engine/crengine/engine_activity.h"
-#include "appearance_settings.h"
-#include "reading_density.h"
+#include "engine/engine.h"
+#include "engine/engine_worker.h"
+#include "engine/engine_activity.h"
+#include "model/appearance.h"
+#include "render/preview_paint.h"
+#include "support/reading_density.h"
 #include "support/qt_compat.h"
 #include <QCoreApplication>
 #include <QPointer>
-#include <QPainter>
 #include <QFile>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -76,17 +77,8 @@ constexpr int searchedPages = 10;
 constexpr int sampleVariants = 6;
 constexpr int paragraphSampleCount = 3;
 
-std::shared_ptr<ResourceCache> sampleBook(const SampleDocument &document, int variant,
-                                          QMap<QString, qint64> *sizes, bool paragraphs)
+std::shared_ptr<ResourceCache> sampleResources(QByteArray html, QMap<QString, qint64> *sizes)
 {
-    QByteArray body;
-    int count = 0;
-    for (int index = 0; index < document.blocks.size(); ++index) {
-        const auto &block = document.blocks[(index + variant) % document.blocks.size()];
-        body += block.html;
-        if (paragraphs && block.paragraph && ++count == paragraphSampleCount)
-            break;
-    }
     const QMap<QString, QByteArray> files{
         { "mimetype", "application/epub+zip" },
         { "META-INF/container.xml",
@@ -97,7 +89,7 @@ std::shared_ptr<ResourceCache> sampleBook(const SampleDocument &document, int va
           "<language xmlns='http://purl.org/dc/elements/1.1/'>en</language></metadata><manifest>"
           "<item id='c' href='c.xhtml' media-type='application/xhtml+xml'/></manifest>"
           "<spine><itemref idref='c'/></spine></package>" },
-        { "c.xhtml", document.prefix + body + "</body></html>" }
+        { "c.xhtml", std::move(html) }
     };
     for (auto it = files.cbegin(); it != files.cend(); ++it)
         (*sizes)[it.key()] = it.value().size();
@@ -110,6 +102,20 @@ std::shared_ptr<ResourceCache> sampleBook(const SampleDocument &document, int va
             std::make_shared<std::atomic_bool>(false));
 }
 
+std::shared_ptr<ResourceCache> sampleBook(const SampleDocument &document, int variant,
+                                          QMap<QString, qint64> *sizes, bool paragraphs)
+{
+    QByteArray body;
+    int count = 0;
+    for (int index = 0; index < document.blocks.size(); ++index) {
+        const auto &block = document.blocks[(index + variant) % document.blocks.size()];
+        body += block.html;
+        if (paragraphs && block.paragraph && ++count == paragraphSampleCount)
+            break;
+    }
+    return sampleResources(document.prefix + body + "</body></html>", sizes);
+}
+
 bool cancelled(const StyleSampleRequest &request)
 {
     engineActivity().checkpoint();
@@ -117,7 +123,7 @@ bool cancelled(const StyleSampleRequest &request)
 }
 
 // Applying an option is the costly step, so it also checks for cancellation.
-bool apply(EngineDocument &engine, const StyleSampleRequest &request, const QJsonValue &value)
+bool apply(Engine &engine, const StyleSampleRequest &request, const QJsonValue &value)
 {
     if (cancelled(request))
         return false;
@@ -127,7 +133,7 @@ bool apply(EngineDocument &engine, const StyleSampleRequest &request, const QJso
     return engine.applyAppearance(kobalt::appearance::Patch(settings));
 }
 
-QStringList pageStarts(EngineDocument &engine)
+QStringList pageStarts(Engine &engine)
 {
     QStringList starts;
     for (int page = 0; page < qMin(engine.pages(), searchedPages + 1); ++page)
@@ -152,7 +158,7 @@ int firstChangedBreak(const QVector<QStringList> &starts)
 
 // The first page that the options draw differently, or -1. Page spacing moves
 // lines within a page without changing where pages start.
-int firstChangedPage(EngineDocument &engine, const StyleSampleRequest &request, int completeSpreads)
+int firstChangedPage(Engine &engine, const StyleSampleRequest &request, int completeSpreads)
 {
     for (int page = 0; page < qMin(completeSpreads, searchedPages); ++page) {
         QImage first;
@@ -241,8 +247,7 @@ QVector<QRect> spareSpace(const QVector<QPair<int, int>> &bands,
     return spare;
 }
 
-QVector<QRect> paragraphGaps(EngineDocument &engine, const QRect &area,
-                             const QStringList &paragraphs)
+QVector<QRect> paragraphGaps(Engine &engine, const QRect &area, const QStringList &paragraphs)
 {
     const auto line = [&engine](const QString &query, bool last) {
         const auto hits = engine.searchPage(query, 0).hits;
@@ -271,7 +276,7 @@ QVector<QRect> paragraphGaps(EngineDocument &engine, const QRect &area,
     return gaps;
 }
 
-StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &request)
+StyleSample renderSample(const EngineFontInputs &fonts, const StyleSampleRequest &request)
 {
     StyleSample result;
     result.cropRatio = request.cropRatio;
@@ -291,13 +296,13 @@ StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &requ
     auto settings = request.settings;
     settings[request.key] = request.values.first();
     const bool pages = request.crop.isEmpty();
-    std::unique_ptr<EngineDocument> engine;
+    std::unique_ptr<Engine> engine;
     int page = 0;
     result.differs = false;
     for (int variant = 0; variant < (pages ? sampleVariants : 1) && !result.differs; ++variant) {
         if (cancelled(request))
             return {};
-        engine = std::make_unique<EngineDocument>(fonts);
+        engine = createEngine(fonts);
         QMap<QString, qint64> sizes;
         QString error;
         const bool opening =
@@ -309,7 +314,7 @@ StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &requ
         // The opening paragraphs give the first page its own lines only when
         // they continue onto a second page. Otherwise lay out all of it.
         if (opening && request.key != "paragraph_spacing" && engine->pages() < 2) {
-            engine = std::make_unique<EngineDocument>(fonts);
+            engine = createEngine(fonts);
             sizes.clear();
             if (!engine->openResources(sampleBook(document, variant, &sizes, false), sizes,
                                        request.page, settings, &error)
@@ -371,11 +376,14 @@ StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &requ
         if (!apply(*engine, request, value))
             return {};
         QVector<QImage> spread;
-        const int drawn = request.firstPageOnly && !pages ? 1 : 2;
+        const int drawn = !pages && (request.firstPageOnly || request.thumbnail.isEmpty()) ? 1 : 2;
         for (int index = result.page; index < qMin(result.page + drawn, engine->pages()); ++index) {
             const auto image = engine->image(index);
             if (index == 0 && !pages) {
-                result.crops.append(image.copy(QRect(request.cropOrigin, request.crop)));
+                const auto crop = image.copy(QRect(request.cropOrigin, request.crop));
+                if (crop.isNull())
+                    return {};
+                result.crops.append(crop);
                 if (paragraphs) {
                     const auto gaps = paragraphGaps(*engine, paragraphArea, paragraphTexts);
                     QVector<QRect> extra;
@@ -411,34 +419,28 @@ StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &requ
                 result.spare.append(spare);
             }
             // Scale right away so only one full page is held at a time.
-            spread.append(
-                    image.scaled(request.thumbnail, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            if (!request.thumbnail.isEmpty())
+                spread.append(image.scaled(request.thumbnail, Qt::KeepAspectRatio,
+                                           Qt::SmoothTransformation));
         }
-        result.spreads.append(spread);
+        if (!spread.isEmpty())
+            result.spreads.append(spread);
     }
     if (!pages) {
         // One height for every option keeps the preview steady while choosing.
         if (paragraphs) {
-            // Keep the canvas steady while changing the sliders, but clear a
-            // partial bottom line instead of showing fragments of its glyphs.
             for (int index = 0; index < result.crops.size(); ++index) {
                 auto &crop = result.crops[index];
                 const int visible = wholeLineHeight(crop);
-                QPainter painter(&crop);
-                painter.fillRect(QRect(0, visible, crop.width(), crop.height() - visible),
-                                 QColor::fromRgb(crop.pixel(0, 0)));
-                QVector<QRect> gaps;
-                for (const auto &gap : result.cropGaps[index]) {
-                    const auto clipped = gap.intersected(QRect(0, 0, crop.width(), visible));
-                    if (!clipped.isEmpty())
-                        gaps.append(clipped);
-                }
-                result.cropGaps[index] = gaps;
+                render::clearPartialLine(crop, visible, result.cropGaps[index]);
             }
         } else {
             const int height = wholeLineHeight(result.crops.first());
-            for (auto &crop : result.crops)
+            for (auto &crop : result.crops) {
                 crop = crop.copy(0, 0, crop.width(), height);
+                if (crop.isNull())
+                    return {};
+            }
         }
         result.differs = request.key == "paragraph_spacing";
         for (const auto &crop : result.crops)
@@ -447,6 +449,77 @@ StyleSample render(const EngineFontInputs &fonts, const StyleSampleRequest &requ
     return result;
 }
 } // namespace
+
+QImage drawReadingTextSample(const EngineFontInputs &fonts, QSize page, const QJsonObject &state)
+{
+    const QByteArray passage =
+            "<p>Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor "
+            "incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud "
+            "exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.</p>"
+            "<p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu "
+            "fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in "
+            "culpa qui officia deserunt mollit anim id est laborum.</p>";
+    QMap<QString, qint64> sizes;
+    const auto resources = sampleResources(
+            "<html xmlns='http://www.w3.org/1999/xhtml'><head><title></title></head><body>"
+                    + passage + "</body></html>",
+            &sizes);
+    auto engine = createEngine(fonts);
+    QString error;
+    if (!engine->openResources(resources, sizes, page, styleSampleSettings(state), &error))
+        return {};
+    return engine->image(0);
+}
+
+void setTextSampleText(TextSampleRequest &request)
+{
+    static const auto text = [] {
+        QPair<QString, QStringList> result;
+        bool inExcerpt = false;
+        for (const auto &block : sampleDocument(false, false).blocks) {
+            if (!block.paragraph && result.first.isEmpty())
+                result.first = block.text;
+            if (!block.paragraph)
+                continue;
+            // This paragraph shows hyphenation within the first few lines at the default size.
+            if (block.text.startsWith(QLatin1String("Either the well was very deep")))
+                inExcerpt = true;
+            if (inExcerpt)
+                result.second.append(block.text);
+            if (result.second.size() == paragraphSampleCount)
+                break;
+        }
+        return result;
+    }();
+    request.heading = text.first;
+    request.paragraphs = text.second;
+}
+
+void renderTextSample(EngineFontInputs fonts, TextSampleRequest request, QObject *context,
+                      std::function<void(QImage)> finished)
+{
+    QPointer<QObject> guard(context);
+    // The sample uses CREngine's global fonts, so it is drawn on the
+    // reader's engine worker. A document that is never opened costs nothing.
+    kobalt::qt::invoke(
+            engineWorker(),
+            [guard, fonts = std::move(fonts), request = std::move(request),
+             finished = std::move(finished)] {
+                QImage image;
+                {
+                    EngineJob activity;
+                    image = createEngine(fonts)->drawTextSample(request);
+                }
+                kobalt::qt::invoke(
+                        qApp,
+                        [guard, finished, image = std::move(image)] {
+                            if (guard)
+                                finished(image);
+                        },
+                        Qt::QueuedConnection);
+            },
+            Qt::QueuedConnection);
+}
 
 QJsonObject styleSampleSettings(QJsonObject state)
 {
@@ -457,6 +530,15 @@ QJsonObject styleSampleSettings(QJsonObject state)
     // sample does not depend on them, and a kept sample must not either.
     for (const auto *key :
          { "page", "next_page", "cached_pages", "chapter_title", "chapter_page", "chapter_pages" })
+        state.remove(key);
+    // A book that shows one chapter at a time has more of these: where the
+    // part is in the book, its estimated pages and how long it took to
+    // load. With them a kept sample would never be found again.
+    for (const auto *key :
+         { "book_fraction", "whole_book_ready", "slice_start", "continues_before",
+           "continues_after", "chapter_load_ms", "page_estimate", "rough_page", "rough_pages",
+           "rough_item_page", "rough_item_pages", "rough_pages_estimated",
+           "rough_item_pages_estimated", "koblaze_first_spine_item", "koblaze_last_spine_item" })
         state.remove(key);
     // The sample shows one column, even when the book uses two in landscape.
     state["columns"] = 1;
@@ -507,24 +589,33 @@ QJsonObject styleSamplePageSettings(const QJsonObject &reading)
 }
 
 void renderStyleSample(EngineFontInputs fonts, StyleSampleRequest request, QObject *context,
-                       std::function<void(StyleSample)> finished)
+                       std::function<void(StyleSample)> finished, std::function<void()> yielded)
 {
     QPointer<QObject> guard(context);
+    const auto queued = engineWorkRequests();
+    auto *worker = yielded ? engineWorkerForIdle() : engineWorker();
     // The sample document shares CREngine's global fonts and caches, so it is
     // created, used and destroyed on the reader's engine worker.
     kobalt::qt::invoke(
-            engineWorker(),
-            [guard, fonts = std::move(fonts), request = std::move(request),
-             finished = std::move(finished)] {
+            worker,
+            [guard, yielded = std::move(yielded), queued, fonts = std::move(fonts),
+             request = std::move(request), finished = std::move(finished)] {
+                bool deferred = false;
                 StyleSample result;
                 {
                     EngineJob activity;
-                    result = render(fonts, request);
+                    deferred = yielded && engineWorkRequests() != queued;
+                    if (!deferred)
+                        result = renderSample(fonts, request);
                 }
                 kobalt::qt::invoke(
                         qApp,
-                        [guard, finished, result = std::move(result)]() mutable {
-                            if (guard)
+                        [guard, finished, yielded, deferred, result = std::move(result)]() mutable {
+                            if (!guard)
+                                return;
+                            if (deferred)
+                                yielded();
+                            else
                                 finished(std::move(result));
                         },
                         Qt::QueuedConnection);

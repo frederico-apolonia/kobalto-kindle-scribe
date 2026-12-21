@@ -1,0 +1,89 @@
+# Blaze source and provenance
+
+Blaze is Kobalt’s rendering engine, a hard fork of KOReader’s CREngine. Kobalt maintains it in `src/engine/blaze`. It is an ordinary source directory, not a submodule or a link to another checkout. Desktop, Kobo and Android builds use this directory. Kobalt’s adapter lives in `src/engine/blaze/adapter`; the imported library retains its upstream directory structure beside it. Engine objects stay in each platform build directory; the shared dependency cache supplies the external libraries.
+
+The initial import is the library portion of the local koblaze fork at `6d3946edf08ef69afe19a3c457b88af126ae64aa`, based on `koreader/crengine` commit `4ce1aed17e9d7852e047e0b9b0bf6a637486fd97`. These are the same source bytes used by the preceding Mac and Qt5 test builds. The original checkout and its Git history remain separate and unchanged. The import copies source files, not Git history.
+
+The import holds the library sources and headers, the image scaler, the default style sheets and the license notices. It leaves out the CoolReader applications and their packaging, the bundled third-party libraries that Kobalt does not build, and the upstream lint setup, test scripts and development notes. Kobalt supplies its enabled third-party libraries through `dependencies/`. Kobalt configures `src/engine/blaze/CMakeLists.txt` with `AUTO=OFF`. It builds the imported source and Blaze extensions into the same library.
+
+The engine knows a fixed list of hyphenation pattern names. `src/engine/blaze/data/hyphenation-patterns.txt` holds that list. Kobalt ships the pattern files listed there from `assets/hyph`.
+
+Preserve the GPLv2 notice in `src/engine/blaze/README.TXT`, the license text in `src/engine/blaze/COPYING`, the image-scaler license, and the copyright headers. Keep self-contained Blaze code in `extensions/`. Edit the inherited files where the parser, formatter or font manager needs to call it. The former `dependencies/crengine-patches.txt` series and its patch files are retained in Git history. Their changes are integrated into this source; builds do not apply a second engine patch stack.
+
+## Markdown
+
+The built-in Markdown provider accepts UTF-8 files with the `.md` or `.markdown` suffix, in any case. It supplies one named stream. Blaze reads that stream directly through MD4C, using the GitHub dialect. It parses the generated markup in memory and builds the table of contents from headings. The reader uses one document fragment for bookmarks, highlights and shared positions. The filename supplies the title.
+
+The provider rejects empty files, binary control characters and input above 10 MiB. Blaze limits generated HTML to 20 MiB and checks the whole-book memory budget before layout. Raw HTML appears as text. The importer does not load image sources, neighbouring files or remote resources.
+
+## Flex layout
+
+Blaze runs flex layout when the computed display is `flex` or `inline-flex`. Horizontal text rows support wrapping, grow and shrink factors, flex basis, percentage item widths, length gaps and main-axis alignment. Single-line rows can center, stretch or align items at either end of the cross axis. Inline containers use the inline box formatter and measure the row for an automatic width.
+
+A forward column stacks its children with a row gap and can align them horizontally. A short column with a definite height can center or distribute simple text items vertically. Oversized stacks use ordinary text page breaks. General nested layouts, reverse or wrapping columns, and independent fragmentation of side-by-side items remain outside the prototype. Multi-item rows support nonnegative fixed-length left and right margins. Horizontal auto margins share the line’s remaining space before justification. Block flex rows resolve percentage minimum and maximum item widths against the row’s content width. Inline flex rows still exclude those percentage limits. Multi-item rows exclude percentage margins, nonzero vertical margins and percentage padding. Blaze keeps the feature query `@supports (display: flex)` false.
+
+## Bringing in upstream changes
+
+Blaze includes the upstream changes up to `koreader/crengine` commit `a459d926862ca92ce4701d2c1ecfb7244d2a2a68`. This is the recorded upstream revision. Compare Blaze with this revision, not with upstream `master`, which moves on. Check it out in the worktree's `build/` and only read it:
+
+```bash
+git clone https://github.com/koreader/crengine.git build/upstream/crengine
+git -C build/upstream/crengine checkout a459d926862ca92ce4701d2c1ecfb7244d2a2a68
+```
+
+To bring in newer upstream changes, apply each upstream commit after the recorded revision to `src/engine/blaze` with `git apply -p1 --directory=src/engine/blaze`. Merge a commit that touches a Blaze change by hand, and review cache compatibility ([Cache compatibility](#cache-compatibility)). In the same change, move the recorded revision here and in [UPSTREAM.md](../../src/engine/blaze/UPSTREAM.md), and check the **Upstream:** line of every entry in UPSTREAM.md against the new revision.
+
+In `crengine/`, keep upstream file names, indentation and declaration style. Kobalt’s [.clang-format-ignore](../../.clang-format-ignore) excludes these files. Format the adapter under `adapter/` with Kobalt’s Qt style.
+
+In inherited files, `Blaze:` marks a difference from the recorded KOReader revision. This includes changes carried over from earlier forks. Place the comment beside the code and explain what an upstream update must preserve. Find these comments with `rg -n 'Blaze:' src/engine/blaze/crengine`. Compare against the recorded revision for the full diff.
+
+[UPSTREAM.md](../../src/engine/blaze/UPSTREAM.md) explains every change to inherited code for CREngine maintainers, in this order: speedups, features, bug fixes, hardening and changes for Kobalt's reader. Update it in the same change as the Blaze edit. When an upstream update brings in a change that the file has, remove its entry.
+
+Blaze keeps its cancellation and pause callbacks and its chapter-window selection in `src/engine/blaze/extensions/`. They compile into the engine library and use the declarations in `crengine/include/koblaze.h`. The EPUB import loop still decides when parsing can stop and inserts an empty fragment for each skipped spine item so saved positions keep their fragment indices.
+
+The document methods in [chapter_layout.cpp](../../src/engine/blaze/extensions/chapter_layout.cpp) select the blocks in a chapter slice and save and restore their layout. They use the existing private document state. The inherited block renderer calls `koblazeEnterBlock` when it reaches a block. The same file holds the view and document methods for swapping alternate layouts. [Page spacing](../../src/engine/blaze/extensions/page_spacing.cpp) classifies the lines that may move, records their gaps after page splitting, and maps between displayed and source coordinates. The renderer supplies the current float and initial-letter positions. The page splitter owns the serialized fields.
+
+Each font face owns a word cache. The [cache](../../src/engine/blaze/extensions/word_cache.cpp) stores shaped words and kerning by language. The [fast shaping methods](../../src/engine/blaze/extensions/fast_shaping.inc) compile with `lvfntman.cpp` because CREngine defines its FreeType face inside that file. Its measurement loop selects the shaping path and checks sampled widths and flags against HarfBuzz. A face that lacks the full set of supported Japanese ranges can pass a run directly to the next font if none of its characters can produce a glyph. The face clears its caches when font settings change. Shaping overrides live in `extensions/shaping_options.cpp`. The font manager also owns an [embedded font cache](../../src/engine/blaze/extensions/document_fonts.cpp). It shares the bytes between chapter documents of the same book. The font manager still opens the resource, checks its size and registers the font with FreeType. When the last document closes, the font manager shuts down so that storage can be released. The next start reuses the last font discovery and its registration metadata while every candidate font file keeps its path, origin, size and modification time; otherwise it opens the files again.
+
+For a change to text layout, check both the inherited `lvtextfm.cpp` and [Blaze’s vertical formatter](../../src/engine/blaze/extensions/vertical/lvtextfm_vert.cpp). They still compile together because the vertical formatter uses the private formatter class. The [vertical box painter](../../src/engine/blaze/extensions/vertical/vertical_boxes.cpp) maps borders, fills and background images into screen coordinates. The inherited renderer selects it using the writing mode of the current box and page. Both writing modes use the image sizing, positioning and tiling code in `drawutil.cpp`. Vertical pages supply their painted rectangle and clip on all four sides. Bold Reading and ordinary text use the same [font variation settings](../../src/engine/blaze/extensions/font_selection.cpp). Changes to block layout or the DOM also need testing with a chapter window and a complete document. Use the [layout regressions](../validation/layout.md) to compare them.
+
+When horizontal Thai text has no legal line break, Blaze keeps a leading vowel with the next consonant and keeps attached vowels and marks with their base. It uses break opportunities supplied by the book, including zero-width spaces. Without Thai word segmentation, emergency wrapping can still split words.
+
+The CSS parser keeps the selector grammar and cascade order. The [ancestor filter](../../src/engine/blaze/extensions/css_ancestors.cpp) records the requirements of a parsed selector and checks ancestor element names and classes before a full match. Active stylesheets also index universal selectors that require a class or ID. The index accepts both the stored ID and the original ID from the chapter. The matcher merges the candidates in cascade order.
+
+The EPUB importer resolves manifest fallback chains before building chapter fragments. Page lists use CREngine’s existing NCX and EPUB navigation parsers. Chapter windows retain the target ID for a printed page outside the loaded chapter. The reader resolves it when the page is selected.
+
+Blaze uses libwebp for still images and for the first composited frame of an animation. Layout reads the WebP header. A still-image decoder can produce a smaller raster when the drawing destination accepts one. FreeType uses Brotli for WOFF2. The embedded font cache retains reconstructed single-face fonts so other sizes and chapter windows can share them. Font collections use FreeType’s collection handling.
+
+## Memory for large books
+
+CREngine keeps the element and layout records of a document in memory up to a limit for each kind of record. When a book needs more, CREngine drops records and reads them back from the parsed-book cache when it needs them. A lookup from the document root and a page draw both visit every spine item of a whole book. In a book over the limit, each one then reads and inflates most of the dropped records again.
+
+CREngine's own limits hold about 75,000 elements. Blaze multiplies them with `setStorageMaxUncompressedSizeFactor` each time it creates a document. `setUnpackedStorageLimit()` in [`engine_document.cpp`](../../src/engine/blaze/adapter/engine_document.cpp) picks the factor once, from `MemTotal` in `/proc/meminfo`.
+
+| Memory of the device | Factor | Elements that fit, about | Most memory for records |
+| --- | --- | --- | --- |
+| More than 400 MiB, or not known | 4 | 275,000 | 55 MiB |
+| 400 MiB or less | 2 | 150,000 | 28 MiB |
+
+A book over the limit of its factor still turns pages fast. The document keeps the top and bottom of each spine item, 8 bytes for each, and a lookup or a draw starts at the right one ([`child_rows.cpp`](../../src/engine/blaze/extensions/child_rows.cpp)). On a Mac, a page turn in a generated book of 400,000 elements took 3 ms anywhere in the book, against 7 to 27 ms without these rows. The whole-book layout of such a book is still slow, because the layout itself writes every record.
+
+A book uses only the memory that its records need, so the factor costs nothing in a book that was under the old limits. The factor is a limit on memory, not a format: it changes no cache and no page.
+
+Measured on a Kobo Clara BW (438 MiB) with a complete Shakespeare of 257,000 elements, laid out as a whole book: a page turn took about 600 ms with CREngine's limits and about 40 ms at factor 4. The whole-book layout took about 340 s and 90 to 130 s. Nickel's process used 34 MB more memory after reading, and 135 MB stayed available. Factor 2 was not measured on a device. A generated book of 600,000 elements at factor 8 left less than 10 MB available on that Kobo.
+
+Laying out a whole book also fills the word and glyph caches of each font face. Blaze clears them when the layout of a whole book ends, because reading needs only the words of the pages near the reader. On the Mac that frees 7 MB for a novel and 19 MB for the Shakespeare, and the first page drawn afterwards takes about a millisecond. The caches belong to the font faces, not to a document, so the whole-book build in Hybrid also empties what the chapters filled. A chapter layout or a preview does not clear them. Each face keeps its fast shaping verdicts across the clear, so pages draw with the shaping that laid them out.
+
+A book over the limit is slow in the same way. The fix for such a book is to stop the lookups and the page draw from visiting every spine item, not a larger factor.
+
+## Cache compatibility
+
+EPUB and Markdown have [separate parser formats](../storage/caches.md#compatibility-keys). The Markdown key includes the document name and UTF-8 source. A source change invalidates the parsed document and its page counts.
+
+Parsed-book format 16 added DTBook chapters, manifest fallbacks and illustrated labels. Format 17 rebuilds earlier caches so printed pages have publication paths and EPUB landmarks are available. Format 18 comes with the upstream fix for raw `style` and `script` elements, which changes the parsed DOM of some books. Format 19 adds `object-fit` to stored styles.
+
+Moving the same source into this repository does not change parsed-book or rendering cache formats. Later parser, preprocessing, shaping or layout changes must follow [Storage compatibility](../storage.md).
+
+The retired chapter page counter and its transient package XML cache are removed. Chapter navigation retains its bounded document cache. Parsing the same package, navigation and NCX input without that XML cache does not change parsed-book content or layout, so this cleanup retains the cache formats and rendering version.
+
+Current-page formatting warnings preserve the requested writing mode separately from rendering fallback. Computed style hashing, equality and serialization include that diagnostic state. Parsed-book format 12 rejects older style records. The rendering version stays unchanged because the fallback geometry and pixels stay the same. The draw buffer records unsupported style only when clipped text or an image is drawn, including generated content and page notes.

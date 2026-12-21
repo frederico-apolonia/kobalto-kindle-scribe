@@ -1,5 +1,5 @@
 #include "highlight_session.h"
-#include "engine/crengine/engine_activity.h"
+#include "engine/engine_activity.h"
 #include "support/save_wait.h"
 #include "reader_session.h"
 #include "support/diagnostics.h"
@@ -32,6 +32,7 @@ HighlightSession::HighlightSession(ReaderSession &session, std::function<QString
         diagnostic("highlights-load", { { "error", error_ } }, DiagnosticSeverity::Error);
     }
     saved_ = store_->highlights();
+    indexHighlights();
 }
 
 HighlightSession::~HighlightSession()
@@ -54,6 +55,12 @@ const QVector<Highlight> &HighlightSession::highlights() const
     return store_ ? store_->highlights() : none;
 }
 
+const Highlight *HighlightSession::find(const QString &id) const
+{
+    const int index = indexOf(id);
+    return index < 0 ? nullptr : &highlights().at(index);
+}
+
 bool HighlightSession::excerpts(const QStringList &ids, QVector<HighlightExcerpt> *rows)
 {
     // Known exception: annotation lists, the editor and export read saved
@@ -61,10 +68,23 @@ bool HighlightSession::excerpts(const QStringList &ids, QVector<HighlightExcerpt
     mainthread::AllowBlocking allow("annotation read");
     if (!store_ || loadFailed_)
         return false;
+    QHash<QString, HighlightExcerpt> page;
     QStringList missing;
-    for (const auto &id : ids)
-        if (!known_.contains(id))
+    for (const auto &id : ids) {
+        const auto *item = find(id);
+        if (!item) {
+            error_ = QStringLiteral("missing-highlight");
+            ++errors_;
+            return false;
+        }
+        // Uncommitted edits and legacy JSON already contain their payload.
+        if (item->detailsLoaded)
+            page.insert(id, { id, item->text, item->chapter, item->note });
+        else if (visible_.contains(id))
+            page.insert(id, visible_.value(id));
+        else
             missing.append(id);
+    }
     if (!missing.isEmpty()) {
         adoptSaved();
         QVector<HighlightExcerpt> loaded;
@@ -73,24 +93,19 @@ bool HighlightSession::excerpts(const QStringList &ids, QVector<HighlightExcerpt
             loadFailed_ = true;
             return false;
         }
-        // Keep the newest rows read, so a refresh after an edit is served here.
-        QHash<QString, HighlightExcerpt> kept;
-        for (const auto &h : store_->highlights())
-            if (h.detailsLoaded && known_.contains(h.id))
-                kept.insert(h.id, known_.value(h.id));
-        known_ = std::move(kept);
         for (const auto &row : loaded)
-            known_.insert(row.id, row);
+            page.insert(row.id, row);
     }
     QVector<HighlightExcerpt> result;
     for (const auto &id : ids) {
-        if (!known_.contains(id)) {
+        if (!page.contains(id)) {
             error_ = QStringLiteral("missing-highlight");
             ++errors_;
             return false;
         }
-        result.append(known_.value(id));
+        result.append(page.value(id));
     }
+    visible_ = std::move(page);
     *rows = std::move(result);
     return true;
 }
@@ -102,11 +117,12 @@ bool HighlightSession::detail(const QString &id, Highlight *row)
     mainthread::AllowBlocking allow("annotation read");
     if (!store_ || loadFailed_)
         return false;
-    for (const auto &h : highlights()) {
-        if (h.id == id && h.detailsLoaded) {
-            *row = h;
-            return true;
-        }
+    const auto *item = find(id);
+    if (!item)
+        return false;
+    if (item->detailsLoaded) {
+        *row = *item;
+        return true;
     }
     adoptSaved();
     QVector<Highlight> loaded;
@@ -161,7 +177,8 @@ bool HighlightSession::resolved() const
 
 BookmarkLocations HighlightSession::locations() const
 {
-    return resolved() ? BookmarkLocations{ pages_, order_ } : BookmarkLocations{};
+    return resolved() ? BookmarkLocations{ pages_, order_, bookPages_, {}, printedPages_ }
+                      : BookmarkLocations{};
 }
 
 int HighlightSession::page(int index) const
@@ -190,6 +207,8 @@ bool HighlightSession::sync()
         layoutRevision_ = revision;
         pages_.clear();
         order_.clear();
+        bookPages_.clear();
+        printedPages_.clear();
         return true;
     }
     if (lookup_ == key && lookupRevision_ == revision && lookupGeneration_ == rangesGeneration_) {
@@ -222,6 +241,8 @@ bool HighlightSession::sync()
                     guard->layoutRevision_ = revision;
                     guard->pages_ = std::move(locations.pages);
                     guard->order_ = std::move(locations.order);
+                    guard->bookPages_ = std::move(locations.bookPages);
+                    guard->printedPages_ = std::move(locations.printedPages);
                 }
                 if (guard->changed) {
                     guard->changed();
@@ -290,18 +311,20 @@ void HighlightSession::finishSave(quint64 id, bool ok, const QString &error, qui
         // An error set after this save started, such as an overlap, stays.
         if (errors_ == before)
             error_.clear();
-        // The list on screen is the saved one. Edited passages are cached in
-        // `known_`; their full payload returns to storage, as after loading.
         store_->dropDetails();
         retryPending_ = false;
         retryHighlights_.clear();
+        beforeEditorWrite_.clear();
+        if (saved)
+            saved();
         return;
     }
-    retryHighlights_ = highlights;
-    retryPending_ = true;
+    retryHighlights_ = id == editorWrite_ ? beforeEditorWrite_ : highlights;
+    retryPending_ = id != editorWrite_ || !beforeEditorWrite_.isEmpty();
+    beforeEditorWrite_.clear();
     error_ = error;
     ++errors_;
-    known_.clear();
+    visible_.clear();
     apply(saved_);
     if (failed)
         failed();
@@ -330,16 +353,13 @@ bool HighlightSession::retryFailedSave()
     return !retryPending_ || persist(retryHighlights_);
 }
 
-void HighlightSession::remember(const QVector<Highlight> &highlights)
+void HighlightSession::indexHighlights()
 {
-    QHash<QString, HighlightExcerpt> kept;
-    for (const auto &h : highlights) {
-        if (h.detailsLoaded)
-            kept.insert(h.id, { h.id, h.text, h.chapter });
-        else if (known_.contains(h.id))
-            kept.insert(h.id, known_.value(h.id));
-    }
-    known_ = std::move(kept);
+    const auto &items = highlights();
+    indices_.clear();
+    indices_.reserve(items.size());
+    for (int i = 0; i < items.size(); ++i)
+        indices_.insert(items[i].id, i);
 }
 
 // Shows a new list and keeps the endpoint pages that still pair with it.
@@ -347,7 +367,18 @@ void HighlightSession::apply(QVector<Highlight> highlights)
 {
     const auto previous = store_->highlights();
     store_->setHighlights(std::move(highlights));
-    remember(store_->highlights());
+    const auto oldIndices = std::move(indices_);
+    indexHighlights();
+    for (auto it = visible_.begin(); it != visible_.end();) {
+        const auto *item = find(it.key());
+        if (!item) {
+            it = visible_.erase(it);
+        } else {
+            if (item->detailsLoaded)
+                it.value() = { item->id, item->text, item->chapter, item->note };
+            ++it;
+        }
+    }
     ++generation_;
     const auto &current = store_->highlights();
     bool sameRanges = previous.size() == current.size();
@@ -359,11 +390,9 @@ void HighlightSession::apply(QVector<Highlight> highlights)
         cancelLookup();
         // Removing passages preserves the order of every remaining endpoint.
         // Added or changed endpoints need a new batch to assign relative ranks.
-        QHash<QString, int> oldIndices;
-        for (int i = 0; i < previous.size(); ++i)
-            oldIndices.insert(previous[i].id, i);
         bool retained = resolved();
-        QVector<int> pages, order;
+        QVector<int> pages, order, bookPages;
+        QStringList printedPages;
         for (const auto &h : current) {
             const int index = oldIndices.value(h.id, -1);
             if (!retained || index < 0 || previous[index].start != h.start
@@ -372,6 +401,11 @@ void HighlightSession::apply(QVector<Highlight> highlights)
                 break;
             }
             pages << pages_.value(index * 2, -1) << pages_.value(index * 2 + 1, -1);
+            if (!bookPages_.isEmpty())
+                bookPages << bookPages_.value(index * 2, -1) << bookPages_.value(index * 2 + 1, -1);
+            if (!printedPages_.isEmpty())
+                printedPages << printedPages_.value(index * 2)
+                             << printedPages_.value(index * 2 + 1);
             order << order_.value(index * 2, -1) << order_.value(index * 2 + 1, -1);
         }
         if (retained) {
@@ -385,10 +419,14 @@ void HighlightSession::apply(QVector<Highlight> highlights)
                 order[indices[rank]] = rank;
             pages_ = std::move(pages);
             order_ = std::move(order);
+            bookPages_ = std::move(bookPages);
+            printedPages_ = std::move(printedPages);
         } else {
             layout_.clear();
             pages_.clear();
             order_.clear();
+            bookPages_.clear();
+            printedPages_.clear();
         }
     }
     if (changed) {
@@ -397,16 +435,29 @@ void HighlightSession::apply(QVector<Highlight> highlights)
 }
 
 void HighlightSession::save(const QString &start, const QString &end, const QString &id,
-                            std::function<void(bool)> finished, const QString &chosenEnd,
-                            bool sentenceEndPolicy, const QString &chosenStart,
-                            bool sentenceStartPolicy, const QString &color, const QString &style)
+                            std::function<void(const QString &)> finished)
+{
+    const auto drain = std::make_shared<EngineDrain>();
+    QPointer<HighlightSession> guard(this);
+    session_.textRange(start, end,
+                       [guard, id, revision = session_.layoutRevision(), generation = generation_,
+                        drain, finished = std::move(finished)](TextRange range) {
+                           if (guard)
+                               guard->savePrepared(range, revision, generation, id, finished);
+                       });
+}
+
+void HighlightSession::savePrepared(const TextRange &range, quint64 revision, quint64 generation,
+                                    const QString &id,
+                                    std::function<void(const QString &)> finished,
+                                    const QString &color, const QString &style)
 {
     if (!writable()) {
         if (failed) {
             failed();
         }
         if (finished) {
-            finished(false);
+            finished({});
         }
         return;
     }
@@ -418,126 +469,94 @@ void HighlightSession::save(const QString &start, const QString &end, const QStr
             failed();
         }
         if (finished) {
-            finished(false);
+            finished({});
         }
         return;
     }
     const auto drain = std::make_shared<EngineDrain>();
-    finished = [drain, done = std::move(finished)](bool saved) {
+    finished = [drain, done = std::move(finished)](const QString &savedId) {
         if (done)
-            done(saved);
+            done(savedId);
     };
     QPointer<HighlightSession> guard(this);
-    const auto generation = generation_;
-    const auto revision = session_.layoutRevision();
-    session_.textRange(
-            start, end,
-            [guard, id, generation, revision, finished, chosenEnd, sentenceEndPolicy, chosenStart,
-             sentenceStartPolicy, color, style](TextRange range) {
-                if (!guard) {
+    if (range.text.isEmpty() || generation_ != generation || !session_.canReadLayout(revision)) {
+        finished({});
+        return;
+    }
+    auto list = highlights();
+    const int index = indexOf(id);
+    if (!id.isEmpty() && index < 0) {
+        finished({});
+        return;
+    }
+    // An adjusted passage must preserve a note that was
+    // deliberately left out of the rendering metadata.
+    if (index >= 0 && !list[index].detailsLoaded && !detail(id, &list[index])) {
+        finished({});
+        return;
+    }
+    Highlight h{ id.isEmpty() ? QUuid::createUuid().toString().mid(1, 36) : id,
+                 range.start,
+                 range.end,
+                 range.text,
+                 {},
+                 utcNow ? utcNow() : QDateTime::currentDateTimeUtc() };
+    h.color = color.isEmpty() ? (index < 0 ? QStringLiteral("gray") : list[index].color) : color;
+    h.style = style.isEmpty() ? (index < 0 ? QStringLiteral("shaded") : list[index].style) : style;
+    h.note = index < 0 ? QString() : list[index].note;
+    h.chosenEnd = range.sentenceEndPolicy ? range.chosenEnd : QString();
+    h.sentenceEndPolicy = range.sentenceEndPolicy;
+    h.chosenStart = range.sentenceStartPolicy ? range.chosenStart : QString();
+    h.sentenceStartPolicy = range.sentenceStartPolicy;
+    QVector<QPair<QString, QString>> others;
+    for (const auto &item : list) {
+        if (item.id != id)
+            others.append({ item.start, item.end });
+    }
+    session_.intersectingRanges(
+            range.start, range.end, others,
+            [guard, list, h, index, generation, revision, finished](QVector<int> hits) mutable {
+                if (!guard)
                     return;
-                }
-                if (range.text.isEmpty() || guard->generation_ != generation
-                    || guard->session_.layoutRevision() != revision) {
-                    if (finished) {
-                        finished(false);
+                if (guard->generation_ != generation || !guard->session_.canReadLayout(revision)
+                    || !hits.isEmpty()) {
+                    if (!hits.isEmpty()) {
+                        guard->error_ = QStringLiteral("overlap");
+                        ++guard->errors_;
+                        if (guard->failed)
+                            guard->failed();
                     }
+                    finished({});
                     return;
                 }
-                auto list = guard->highlights();
-                int index = -1;
-                for (int i = 0; i < list.size(); ++i) {
-                    if (list[i].id == id) {
-                        index = i;
-                        break;
-                    }
-                }
-                if (!id.isEmpty() && index < 0) {
-                    if (finished) {
-                        finished(false);
-                    }
-                    return;
-                }
-                // An adjusted passage must preserve a note that was
-                // deliberately left out of the rendering metadata.
-                if (index >= 0 && !list[index].detailsLoaded && !guard->detail(id, &list[index])) {
-                    if (finished)
-                        finished(false);
-                    return;
-                }
-                Highlight h{ id.isEmpty() ? QUuid::createUuid().toString().mid(1, 36) : id,
-                             range.start,
-                             range.end,
-                             range.text,
-                             {},
-                             QDateTime::currentDateTimeUtc() };
-                h.color = color.isEmpty() ? (index < 0 ? QStringLiteral("gray") : list[index].color)
-                                          : color;
-                h.style = style.isEmpty()
-                        ? (index < 0 ? QStringLiteral("shaded") : list[index].style)
-                        : style;
-                h.note = index < 0 ? QString() : list[index].note;
-                h.chosenEnd = sentenceEndPolicy ? chosenEnd : QString();
-                h.sentenceEndPolicy = sentenceEndPolicy;
-                h.chosenStart = sentenceStartPolicy ? chosenStart : QString();
-                h.sentenceStartPolicy = sentenceStartPolicy;
-                QVector<QPair<QString, QString>> others;
-                for (const auto &item : list) {
-                    if (item.id != id)
-                        others.append({ item.start, item.end });
-                }
-                guard->session_.intersectingRanges(
-                        range.start, range.end, others,
+                // Chapter lookup follows the start endpoint, even after a cross-page selection.
+                const auto positions = QStringList{ h.start };
+                guard->session_.bookmarkLocations(
+                        positions,
                         [guard, list, h, index, generation, revision,
-                         finished](QVector<int> hits) mutable {
-                            if (!guard)
-                                return;
-                            if (guard->generation_ != generation
-                                || guard->session_.layoutRevision() != revision
-                                || !hits.isEmpty()) {
-                                if (!hits.isEmpty()) {
-                                    guard->error_ = QStringLiteral("overlap");
-                                    ++guard->errors_;
-                                    if (guard->failed)
-                                        guard->failed();
-                                }
-                                if (finished)
-                                    finished(false);
+                         finished](BookmarkLocations locations) mutable {
+                            const auto &pages = locations.bookPages;
+                            if (!guard) {
                                 return;
                             }
-                            // Chapter lookup follows the start endpoint, even after a cross-page selection.
-                            const auto positions = QStringList{ h.start };
-                            guard->session_.bookmarkPages(
-                                    positions,
-                                    [guard, list, h, index, generation, revision,
-                                     finished](QVector<int> pages) mutable {
-                                        if (!guard) {
-                                            return;
-                                        }
-                                        if (pages.size() != 1 || guard->generation_ != generation
-                                            || guard->session_.layoutRevision() != revision) {
-                                            if (finished) {
-                                                finished(false);
-                                            }
-                                            return;
-                                        }
-                                        for (const auto &chapter : guard->session_.chapters()) {
-                                            if (chapter.page >= 0 && chapter.page <= pages[0]) {
-                                                h.chapter = chapter.title.left(512);
-                                            }
-                                        }
-                                        if (index < 0) {
-                                            list.append(h);
-                                        } else {
-                                            h.created = list[index].created;
-                                            list[index] = h;
-                                        }
-                                        const bool saved = guard->persist(std::move(list));
-                                        if (finished) {
-                                            finished(saved);
-                                        }
-                                    });
-                        });
+                            if (pages.size() != 1 || guard->generation_ != generation
+                                || !guard->session_.canReadLayout(revision)) {
+                                finished({});
+                                return;
+                            }
+                            const auto chapter = locations.chapters.value(0);
+                            if (!chapter.isEmpty())
+                                h.chapter = chapter.left(512);
+                            if (index < 0) {
+                                list.append(h);
+                            } else {
+                                h.created = list[index].created;
+                                list[index] = h;
+                            }
+                            const bool saved = guard->persist(std::move(list));
+                            finished(saved ? h.id : QString());
+                        },
+                        false, false);
             });
 }
 
@@ -577,6 +596,67 @@ bool HighlightSession::updateAppearance(const QString &id, const QString &color,
         return persist(std::move(list));
     }
     return false;
+}
+
+bool HighlightSession::setNote(const QString &id, const QString &note)
+{
+    Highlight full;
+    return detail(id, &full) && updateNote(full, note, false);
+}
+
+bool HighlightSession::setEditorNote(const Highlight &original, quint64 generation,
+                                     const QString &note)
+{
+    if (!original.detailsLoaded || !writable())
+        return false;
+    if (generation == generation_)
+        return updateNote(original, note, true);
+    // A failed write can restore the same passage under a new generation.
+    // Retry only if the editor still describes the stored passage and note.
+    Highlight current;
+    if (!detail(original.id, &current) || current.start != original.start
+        || current.end != original.end
+        // Both stores write ISO dates with second precision.
+        || current.created.toMSecsSinceEpoch() / 1000 != original.created.toMSecsSinceEpoch() / 1000
+        || current.text != original.text || current.note != original.note)
+        return false;
+    return updateNote(current, note, true);
+}
+
+bool HighlightSession::updateNote(const Highlight &full, const QString &note, bool editorOwnsRetry)
+{
+    const QString value = note.trimmed().isEmpty() ? QString() : note;
+    if (value.size() > HighlightStore::maxNoteUnits) {
+        error_ = QStringLiteral("note-too-long");
+        ++errors_;
+        if (failed)
+            failed();
+        return false;
+    }
+    const int index = indexOf(full.id);
+    if (index < 0)
+        return false;
+    auto list = highlights();
+    auto &h = list[index];
+    if (full.note == value && writable()) {
+        error_.clear();
+        return true;
+    }
+    // A compact row needs its text and chapter to save a changed note.
+    h.text = full.text;
+    h.chapter = full.chapter;
+    h.note = value;
+    h.detailsLoaded = true;
+    QVector<Highlight> preceding;
+    if (editorOwnsRetry)
+        preceding = saving() ? highlights() : retryHighlights_;
+    if (!persist(std::move(list)))
+        return false;
+    if (editorOwnsRetry) {
+        editorWrite_ = posted_;
+        beforeEditorWrite_ = preceding;
+    }
+    return true;
 }
 
 bool HighlightSession::remove(const QString &id)

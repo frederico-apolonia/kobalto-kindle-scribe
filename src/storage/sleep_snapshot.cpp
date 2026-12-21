@@ -1,6 +1,12 @@
 #include "sleep_snapshot.h"
+#include "render/sleep_paint.h"
 #include "support/main_thread.h"
 #include "support/qt_compat.h"
+#include <QCoreApplication>
+#include <QHash>
+#include <QList>
+#include <QThreadPool>
+#include <QRunnable>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -13,13 +19,78 @@
 #include <QDateTime>
 #include <QPainter>
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cmath>
 #include <random>
 
 namespace kobalt::storage {
 namespace {
-// The Kindle Scribe's page is 4.6 million pixels; no supported screen is above 8.
-constexpr qint64 maxPixels = 8 * 1024 * 1024;
+std::atomic<unsigned> pendingJobs{ 0 };
+
+struct SnapshotWorker
+{
+    QThreadPool pool;
+    std::mutex mutex;
+    bool blocked = false;
+    QHash<QString, std::function<void()>> queued;
+    // Only the GUI thread registers and delivers handoffs.
+    QList<std::function<void()>> handoffs;
+
+    SnapshotWorker()
+    {
+        pool.setMaxThreadCount(1);
+        pool.setExpiryTimeout(-1);
+        QObject::connect(
+                QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &pool,
+                [] {
+                    mainthread::AllowBlocking allow("application quits");
+                    finishSleepSnapshotWork();
+                },
+                Qt::DirectConnection);
+    }
+};
+
+SnapshotWorker &snapshotWorker()
+{
+    static SnapshotWorker worker;
+    return worker;
+}
+
+class SnapshotJob final : public QRunnable
+{
+public:
+    explicit SnapshotJob(QString path) : path(std::move(path)) { }
+
+    void run() override
+    {
+        std::function<void()> work;
+        auto &worker = snapshotWorker();
+        {
+            std::lock_guard<std::mutex> lock(worker.mutex);
+            work = worker.queued.take(path);
+        }
+        try {
+            if (work)
+                work();
+        } catch (...) {
+            qWarning("Sleep snapshot job failed with an exception");
+        }
+        if (--pendingJobs == 0)
+            qt::invoke(
+                    QCoreApplication::instance(),
+                    [] {
+                        auto &handoffs = snapshotWorker().handoffs;
+                        while (!handoffs.isEmpty() && !sleepSnapshotWorkPending())
+                            handoffs.takeFirst()();
+                    },
+                    Qt::QueuedConnection);
+    }
+
+private:
+    QString path;
+};
+
 constexpr qint64 maxBytes = 20 * 1024 * 1024;
 // Each optional text field, so the metadata stays well inside its 16 KiB limit.
 constexpr int maxText = 512;
@@ -27,7 +98,7 @@ constexpr int maxText = 512;
 bool validSize(QSize size)
 {
     return size.width() > 0 && size.height() > 0
-            && qint64(size.width()) * size.height() <= maxPixels;
+            && qint64(size.width()) * size.height() <= sleep::maxSleepPixels.load();
 }
 
 bool validOrientation(int value)
@@ -54,6 +125,8 @@ QJsonObject metadataFor(const sleep::Snapshot &snapshot, const QString &token)
                                  { "dim", snapshot.dimPage },
                                  { "percent", snapshot.percent } });
     // Optional fields for the newer designs. Older readers ignore them.
+    if (snapshot.percentTenths >= 0)
+        metadata["percent_tenths"] = snapshot.percentTenths;
     const auto &details = snapshot.details;
     metadata["private_book"] = snapshot.privateBook;
     metadata["design"] = sleep::value(snapshot.design);
@@ -200,6 +273,56 @@ bool persistSnapshot(const QString &path, const sleep::Snapshot &snapshot, const
 }
 } // namespace
 
+void queueSleepSnapshotWork(const QString &path, std::function<void()> work)
+{
+    if (!work)
+        return;
+    auto &worker = snapshotWorker();
+    {
+        std::lock_guard<std::mutex> lock(worker.mutex);
+        if (worker.blocked)
+            return;
+        auto &queued = worker.queued[path];
+        // Drop unstarted saves of the same file, including their large images.
+        queued.swap(work);
+        if (work)
+            return;
+        ++pendingJobs;
+    }
+    worker.pool.start(new SnapshotJob(path));
+}
+
+void blockSleepSnapshotWork(bool blocked)
+{
+    auto &worker = snapshotWorker();
+    std::lock_guard<std::mutex> lock(worker.mutex);
+    worker.blocked = blocked;
+    if (blocked)
+        worker.queued.clear();
+}
+
+bool sleepSnapshotWorkPending()
+{
+    return pendingJobs.load() != 0;
+}
+
+void afterSleepSnapshotWork(std::function<void()> ready)
+{
+    if (!sleepSnapshotWorkPending()) {
+        ready();
+        return;
+    }
+    snapshotWorker().handoffs.append(std::move(ready));
+}
+
+void finishSleepSnapshotWork()
+{
+    if (sleepSnapshotWorkPending()) {
+        mainthread::BlockingOperation operation("sleep-snapshot-drain");
+        snapshotWorker().pool.waitForDone();
+    }
+}
+
 bool writeSleepSnapshot(const QString &path, const sleep::Snapshot &snapshot, const QString &token)
 {
     mainthread::BlockingOperation blockingOperation("sleep-snapshot-write");
@@ -237,8 +360,105 @@ QImage loadSleepOverlay(const QStringList &directories)
     return {};
 }
 
+namespace {
+QFileInfoList wallpaperFiles(const QStringList &directories)
+{
+    QFileInfoList files;
+    for (const auto &directory : directories) {
+        if (directory.isEmpty())
+            continue;
+        for (const auto &file : QDir(directory).entryInfoList(
+                     { QStringLiteral("*.png"), QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"),
+                       QStringLiteral("*.PNG"), QStringLiteral("*.JPG"), QStringLiteral("*.JPEG") },
+                     QDir::Files | QDir::Readable | QDir::NoSymLinks, QDir::Name)) {
+            if (file.size() > 0 && file.size() <= maxBytes)
+                files.append(file);
+        }
+    }
+    return files;
+}
+
+QImage decodeWallpaper(const QString &path, QSize bound)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxBytes)
+        return {};
+    QImageReader reader(&file);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 5, 0)
+    // Photos keep the orientation the camera recorded. Qt 5.2 cannot read it.
+    reader.setAutoTransform(true);
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(5, 5, 0)
+    // The decoder scales before applying the photo's orientation.
+    if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90))
+        bound.transpose();
+#endif
+    const QSize size = reader.size();
+    // JPEG decodes straight at a smaller size. Other formats decode in full
+    // first, so their size is capped harder to bound the memory they take.
+    const bool jpeg = reader.format() == "jpeg" || reader.format() == "jpg";
+    if (size.isEmpty() || size.width() > 8192 || size.height() > 8192
+        || (!jpeg && qint64(size.width()) * size.height() > 4096 * 4096))
+        return {};
+    // Photos are often larger than the screen; decode them at screen size,
+    // and never above the image limit, whatever their shape.
+    QSize target = size;
+    if (!bound.isEmpty() && (size.width() > bound.width() || size.height() > bound.height()))
+        target = size.scaled(bound, Qt::KeepAspectRatioByExpanding).boundedTo(size);
+    const auto fitted = [](QSize value) {
+        const qint64 pixels = qint64(value.width()) * value.height();
+        const qint64 maxPixels = sleep::maxSleepPixels.load();
+        if (pixels <= maxPixels)
+            return value;
+        const double scale = std::sqrt(double(maxPixels) / double(pixels));
+        return QSize(qMax(1, int(value.width() * scale)), qMax(1, int(value.height() * scale)));
+    };
+    target = fitted(target);
+    if (target != size)
+        reader.setScaledSize(target);
+    auto image = reader.read();
+    // A handler that ignores the scaled size returns the full image.
+    if (!image.isNull() && !validSize(image.size()))
+        image = image.scaled(fitted(image.size()), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return validSize(image.size()) ? image : QImage();
+}
+} // namespace
+
+QStringList sleepWallpapers(const QStringList &directories)
+{
+    QStringList names;
+    for (const auto &file : wallpaperFiles(directories))
+        if (!names.contains(file.fileName()))
+            names.append(file.fileName());
+    std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) {
+        return QString::localeAwareCompare(a, b) < 0;
+    });
+    return names;
+}
+
+QImage loadSleepWallpaper(const QStringList &directories, const QString &name, QSize bound)
+{
+    auto files = wallpaperFiles(directories);
+    if (!name.isEmpty())
+        for (const auto &file : files)
+            if (file.fileName() == name) {
+                auto image = decodeWallpaper(file.absoluteFilePath(), bound);
+                if (!image.isNull())
+                    return image;
+            }
+    std::mt19937 random(std::random_device{}());
+    std::shuffle(files.begin(), files.end(), random);
+    for (const auto &file : files) {
+        auto image = decodeWallpaper(file.absoluteFilePath(), bound);
+        if (!image.isNull())
+            return image;
+    }
+    return {};
+}
+
 void removeSleepSnapshot(const QString &path)
 {
+    mainthread::BlockingOperation removing("sleep-snapshot-remove");
     QFile::remove(path);
     QFile::remove(referencePath(path));
 }
@@ -285,6 +505,7 @@ bool configureSleepSnapshotCodec(QImageWriter &writer, bool supportsCompression,
 bool measureSleepPersistence(const QString &path, const sleep::Snapshot &snapshot,
                              const QString &token, QJsonObject &measurement)
 {
+    mainthread::BlockingOperation writing("sleep-snapshot-write");
     return persistSnapshot(path, snapshot, token, &measurement);
 }
 #endif
@@ -320,6 +541,9 @@ sleep::Snapshot readSleepSnapshot(const QString &path, const QString &token, sle
                               mode,
                               metadata.value("dim").toBool(),
                               percent >= 0 && percent <= 100 ? percent : -1 };
+    const int tenths = metadata.value("percent_tenths").toInt(-1);
+    if (snapshot.percent >= 0 && tenths >= 0 && tenths <= 1000)
+        snapshot.percentTenths = tenths;
     readDetails(metadata, snapshot);
     if (!reference) {
         snapshot.image = reader.read();
@@ -352,7 +576,7 @@ sleep::Snapshot readSleepSnapshot(const QString &path, const QString &token, sle
         painter.end();
         cover = std::move(opaque);
     }
-    snapshot.image = sleep::coverBackground(cover, size, maxPixels);
+    snapshot.image = sleep::coverBackground(cover, size);
     snapshot.coverArea = sleep::coverArea(cover.size(), size);
     return snapshot;
 }

@@ -1,9 +1,13 @@
 #pragma once
 #include <QJsonObject>
 #include <QMap>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <functional>
+
+class QSqlQuery;
 
 namespace kobalt::library {
 // A folder the user added. Its key is what the host source understands: a
@@ -44,10 +48,17 @@ struct Book
     // Protected and unreadable files stay in the index so a quick check does
     // not read them again, but the library does not show them.
     bool hidden = false;
+    // A native catalogue owns this opening. Recheck membership on every
+    // scan, including cached scans. Never persist the association.
+    QString nativeId{};
     QString displayTitle() const;
     Status status() const;
-    QJsonObject json() const;
+    const char *storedMark() const;
     static Book fromJson(const QJsonObject &value);
+    static Book fromDatabaseRow(const QSqlQuery &row);
+
+private:
+    void normalizeStoredFields(const QString &storedMark);
 };
 
 struct Settings
@@ -57,29 +68,52 @@ struct Settings
     CoverSize coverSize = CoverSize::Medium;
     bool hideFinished = false;
     bool checkAtStart = true;
+    // Native books can reopen outside Kobalt. Remember the opening we hid.
+    // Local books use zero and clear the dismissal in Store::setOpened.
+    QMap<QString, qint64> dismissedRecent;
+    QJsonObject json() const;
+    static Settings fromJson(const QJsonObject &options);
+};
+
+// One Store save. Book changes and removals are keyed by source.
+struct CatalogueChanges
+{
+    QMap<QString, Book> books;
+    QStringList removedBooks;
+    QVector<Folder> folders;
+    Settings settings;
+    bool foldersChanged = false, settingsChanged = false;
+    bool saveDatabase(const QString &directory) const;
 };
 
 class Index
 {
 public:
+    // The active Library can show only a subtree of a device. This is
+    // resolved on each scan and is never part of the stored catalogue.
+    QString restrictedFolder;
     QVector<Folder> folders;
     QMap<QString, Book> books;
     Settings settings;
 
-    bool load(const QString &path);
     bool restore(const QJsonObject &legacy);
-    bool save(const QString &path) const;
     bool loadDatabase(const QString &directory);
     bool saveDatabase(const QString &directory) const;
     bool hasFolder(const QString &key) const;
     // Adds or relabels a folder. Returns false when it was already present.
     bool addFolder(const Folder &folder);
     // Removes the folder and its books. Returns their cover file names.
-    QStringList removeFolder(const QString &key);
+    QStringList removeFolder(const QString &key, QStringList *removedBooks = nullptr);
     // Removes one book. Returns its cover file name, if any.
     QString removeBook(const QString &key);
+    // Transient host entries that can only open in the system reader.
+    // Keep them out of the shelf, local scanner and persisted catalogue.
+    QMap<QString, Book> recentOnly;
+    const Book *recentBook(const QString &key) const;
     int visibleCount() const;
-    int folderBooks(const QString &folder) const;
+    bool isRecent(const Book &book) const;
+    QVector<const Book *> recentBooks(const QString &currentKey, int capacity,
+                                      const std::function<bool(const Book &)> &available) const;
 
     // Compares a folder's current listing with the index. Unchanged books keep
     // their metadata, new or changed files and books read by an older
@@ -91,6 +125,7 @@ public:
         QStringList removed;
     };
 
-    Plan plan(const QString &folder, const QVector<Entry> &files) const;
+    Plan plan(const QString &folder, const QVector<Entry> &files,
+              const QString &subtree = {}) const;
 };
 } // namespace kobalt::library

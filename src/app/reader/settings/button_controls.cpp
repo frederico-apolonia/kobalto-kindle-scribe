@@ -1,109 +1,22 @@
+#include "app/reader/settings/controls/button_diagram.h"
+#include "ui/controls/buttons/button.h"
+#include "ui/dialogs/modal_overlay.h"
+#include "ui/controls/buttons/caption_button.h"
 #include "settings_panel.h"
 #include "support/strings.h"
-#include "ui/controls/rows.h"
-#include "ui/controls/text.h"
+#include "ui/controls/options/radio_list.h"
+#include "ui/controls/labels/interface_label.h"
 #include "ui/style/metrics.h"
-#include "ui/style/styles.h"
+#include "ui/style/look.h"
 #include "ui/style/theme.h"
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QScreen>
 #include <QPainter>
 #include <memory>
 
 namespace kobalt::reader {
 namespace chrome = ui::metrics::chrome;
-
-namespace {
-QString actionLabel(int direction)
-{
-    return strings::get(direction < 0           ? "buttons.previous"
-                                : direction > 0 ? "buttons.next"
-                                                : "buttons.none");
-}
-
-class DiagramButton final : public ui::Button
-{
-public:
-    using ui::Button::Button;
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        const auto &colors = ui::themeColors(this);
-        painter.setPen(QPen(colors.ink, ui::px(2)));
-        painter.setBrush(isDown() ? colors.pressedPaper : colors.paper);
-        painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), width() / 3., width() / 3.);
-    }
-};
-
-// Draw shapes only. Labels and hit targets use the shared controls.
-class ButtonDiagram final : public QWidget
-{
-public:
-    ButtonDiagram(QWidget *parent, const pageButtons::Buttons &buttons, int width,
-                  std::function<void(int)> choose)
-        : QWidget(parent), volume(buttons.first().id.startsWith("volume_"))
-    {
-        setFixedSize(width, qRound(width * 350. / 260));
-        const qreal scale = width / 260.;
-        for (int i = 0; i < buttons.size(); ++i) {
-            auto *button = new DiagramButton(this);
-            button->setObjectName("rrButtonDiagram_" + buttons[i].id);
-            button->setAccessibleName(strings::get(buttons[i].labelKey.toUtf8().constData()));
-            const int position = volume && buttons[i].key == Qt::Key_VolumeDown ? 1 : i;
-            button->setGeometry(
-                    qRound((volume ? 211 : 201) * scale), qRound((100 + position * 82) * scale),
-                    qRound((volume ? 10 : 24) * scale), qRound((volume ? 52 : 64) * scale));
-            ui::readerStyle(button,
-                            "min-width:0;min-height:0;padding:0;border:0;background:transparent;");
-            connect(button, &QPushButton::clicked, this, [choose, i] { choose(i); });
-        }
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        p.scale(width() / 260., height() / 350.);
-        const auto &colors = ui::themeColors(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(colors.ink, 2));
-        p.setBrush(colors.paper);
-        if (volume) {
-            p.drawRoundedRect(QRect(42, 8, 172, 330), 24, 24);
-            p.setPen(QPen(colors.ink, 1));
-            p.drawRoundedRect(QRect(54, 26, 148, 285), 10, 10);
-            p.setBrush(colors.ink);
-            p.drawEllipse(QPointF(128, 17), 3, 3);
-            p.drawLine(110, 325, 146, 325);
-        } else {
-            p.drawRoundedRect(QRect(12, 8, 224, 330), 16, 16);
-            p.setPen(QPen(colors.ink, 1));
-            p.drawRect(QRect(29, 25, 158, 296));
-        }
-        p.setPen(QPen(colors.secondaryInk, 1));
-        for (int line = 0; line < 5; ++line)
-            p.drawLine(volume ? 74 : 57, 134 + 17 * line,
-                       line == 4 ? (volume ? 124 : 112) : (volume ? 176 : 158), 134 + 17 * line);
-    }
-
-private:
-    bool volume;
-};
-} // namespace
-
-void SettingsPanel::updateButtonControls(const pageButtons::Buttons &buttons,
-                                         const QJsonObject &preferences, bool saving)
-{
-    buttonControlsButton->setVisible(!buttons.isEmpty());
-    buttonControlsButton->setEnabled(!saving && !buttons.isEmpty());
-    QStringList actions;
-    for (const auto &button : buttons)
-        actions.append(actionLabel(
-                pageButtons::direction(preferences, button.id, button.defaultDirection)));
-    buttonControlsButton->setCaption(actions.join(" / ").toUpper());
-}
 
 void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
                                        const QJsonObject &current,
@@ -115,7 +28,7 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
     const int cardWidth = qMin<int>(
             ui::px(1064), parentWidget()->width() - 2 * ui::metrics::notice::sideClearance);
     sheet = new ui::ModalOverlay(parentWidget());
-    sheet->setObjectName("rrButtonControlsPopup");
+    sheet->setObjectName("settingsButtonControlsPopup");
     sheet->setDimmed(true);
     sheet->setGeometry(parentWidget()->rect());
     sheet->dismissed = [this] { dismissSheet(); };
@@ -152,25 +65,22 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
     labelRows->addStretch();
     for (const auto &button : buttons) {
         auto *callout = new QWidget(labels);
-        callout->setProperty("reader_button_callout", true);
-        ui::readerStyle(
-                callout,
-                "QWidget[reader_button_callout=\"true\"]{border-left:1px solid palette(light);}");
+        ui::setLook(callout, ui::Look().edged(QMargins(1, 0, 0, 0), ui::Tone::Divider));
         auto *calloutRows = new QVBoxLayout(callout);
         calloutRows->setContentsMargins(ui::px(24), 0, 0, 0);
         calloutRows->setSpacing(ui::px(6));
         auto *name =
                 new ui::InterfaceLabel(strings::get(button.labelKey.toUtf8().constData()), callout);
         name->setWordWrap(true);
-        ui::readerStyle(name, ui::styles::font(chrome::descriptionText));
+        ui::setTreeLook(name, ui::looks::font(chrome::descriptionText));
         auto *value = new ui::InterfaceLabel(callout);
-        value->setObjectName("rrButtonPreview_" + button.id);
+        value->setObjectName("buttonPreview_" + button.id);
         value->setWordWrap(true);
-        ui::readerStyle(value, ui::styles::font(chrome::labelText));
+        ui::setTreeLook(value, ui::looks::font(chrome::labelText));
         QJsonObject prefs;
         prefs[pageButtons::preferenceKey] = *draft;
-        value->setText(
-                actionLabel(pageButtons::direction(prefs, button.id, button.defaultDirection)));
+        value->setText(controlLabels::actionLabel(
+                pageButtons::direction(prefs, button.id, button.defaultDirection)));
         calloutRows->addWidget(name);
         calloutRows->addWidget(value);
         labelRows->addWidget(callout);
@@ -181,42 +91,41 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
     if (volume) {
         auto *note = card->message(strings::get("buttons.volume_note"));
         note->setContentsMargins(chrome::inset, 0, chrome::inset, chrome::inset);
-        ui::readerStyle(note, ui::styles::font(chrome::descriptionText));
+        ui::setTreeLook(note, ui::looks::font(chrome::descriptionText));
         rows->removeWidget(note);
         overviewRows->addWidget(note);
     }
     rows->addWidget(overview);
-    auto *mapping = new QWidget(card);
-    auto *mappingRows = new QVBoxLayout(mapping);
-    mappingRows->setContentsMargins(0, 0, 0, 0);
-    mappingRows->setSpacing(0);
+    // Each button is its own card row, so a screen too short for all of them
+    // can page between them. Where they fit, they stay on one page.
     for (int i = 0; i < buttons.size(); ++i) {
         const auto &button = buttons[i];
         auto *row = ui::makeCaptionButton(
-                mapping, nullptr, ("rrButtonAction_" + button.id).toUtf8().constData(),
+                card, nullptr, ("buttonAction_" + button.id).toUtf8().constData(),
                 strings::get(button.labelKey.toUtf8().constData()), [] { });
-        ui::readerStyle(
-                row,
-                QString("QPushButton{font-size:%1px;min-height:%2px;max-height:%2px;border:0;border-radius:0;text-align:left;padding:0 %3px;background:palette(window);color:palette(window-text);} QPushButton:pressed{background:palette(midlight);}")
-                        .arg(int(chrome::labelText))
-                        .arg(int(chrome::listActionHeight))
-                        .arg(int(chrome::inset)));
-        ui::Edges rule(Qt::BottomEdge);
-        if (i == 0)
-            rule |= Qt::TopEdge;
-        row->setRule(rule);
+        auto rowLook = ui::looks::font(chrome::labelText)
+                               .fixedHeight(chrome::listActionHeight)
+                               .unedged()
+                               .leftAligned()
+                               .padded(0, chrome::inset)
+                               .filled(ui::Tone::Paper)
+                               .inked(ui::Tone::Ink);
+        rowLook.pressed.fill = ui::Tone::Pressed;
+        ui::setLook(row, rowLook);
+        // The card adds the top rule where a row follows other content.
+        row->setRule(Qt::BottomEdge);
         row->setFixedHeight(chrome::listActionHeight);
         row->setCaption(previewValues[i]->text().toUpper());
-        mappingRows->addWidget(row);
+        row->setProperty("keepWithNext", i + 1 < buttons.size());
+        rows->addWidget(row);
         controls.append(row);
     }
-    rows->addWidget(mapping);
     auto choose = [this, buttons, draft, controls, previewValues](int index) {
         const int pickerWidth =
                 qMin<int>(ui::metrics::notice::cardWidth,
                           parentWidget()->width() - 2 * ui::metrics::notice::sideClearance);
         auto *overlay = new ui::ModalOverlay(sheet);
-        overlay->setObjectName("rrButtonActionPopup");
+        overlay->setObjectName("buttonActionPopup");
         overlay->setDimmed(true);
         overlay->setGeometry(sheet->rect());
         overlay->dismissed = [this, overlay] {
@@ -233,14 +142,15 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
         picker->heading(strings::get(buttons[index].labelKey.toUtf8().constData()),
                         strings::get("buttons.while_reading"));
         auto *choices = new ui::RadioList(picker);
-        choices->setObjectName("rrButtonActionChoices");
+        choices->setObjectName("buttonActionChoices");
         choices->setMinimumRowHeight(ui::metrics::list::oneLine);
         choices->setUniformRows(false);
         const QVector<int> directions{ -1, 1, 0 };
         QJsonObject prefs;
         prefs[pageButtons::preferenceKey] = *draft;
         for (int direction : directions) {
-            choices->add("rrButtonChoose_" + pageButtons::action(direction), actionLabel(direction),
+            choices->add("buttonChoose_" + pageButtons::action(direction),
+                         controlLabels::actionLabel(direction),
                          direction == 0 ? strings::get("buttons.none_description") : QString{});
             if (pageButtons::direction(prefs, buttons[index].id, buttons[index].defaultDirection)
                 == direction)
@@ -250,8 +160,8 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
                            index](int selected) {
             const int direction = directions[selected];
             (*draft)[buttons[index].id] = pageButtons::action(direction);
-            previewValues[index]->setText(actionLabel(direction));
-            controls[index]->setCaption(actionLabel(direction).toUpper());
+            previewValues[index]->setText(controlLabels::actionLabel(direction));
+            controls[index]->setCaption(controlLabels::actionLabel(direction).toUpper());
             overlay->dismissed();
         };
         picker->rows()->addWidget(choices);
@@ -273,7 +183,13 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
         connect(controls[i], &QPushButton::clicked, card, [choose, i] { choose(i); });
     const int diagramWidth =
             qMin<int>(ui::px(260), qMin(drawingWidth * 2 / 5, parentWidget()->height() / 5));
-    auto *diagram = new ButtonDiagram(drawing, buttons, diagramWidth, choose);
+    const bool landscape = !volume && parentWidget()->width() > parentWidget()->height();
+    const auto *screen = QGuiApplication::primaryScreen();
+    const auto orientation = screen ? screen->orientation() : Qt::PrimaryOrientation;
+    const int turns = landscape ? (orientation == Qt::InvertedLandscapeOrientation ? -1 : 1)
+            : !volume && orientation == Qt::InvertedPortraitOrientation ? 2
+                                                                        : 0;
+    auto *diagram = new ButtonDiagram(drawing, buttons, diagramWidth, turns, choose);
     drawingRows->addWidget(diagram);
     drawingRows->addWidget(labels, 1);
     previewRows->addStretch();
@@ -283,13 +199,31 @@ void SettingsPanel::showButtonControls(const pageButtons::Buttons &buttons,
     const int notePadding =
             parentWidget()->height() >= ui::px(900) ? int(chrome::inset) : ui::px(12);
     note->setContentsMargins(chrome::inset, notePadding, chrome::inset, notePadding);
-    ui::readerStyle(note, ui::styles::font(chrome::descriptionText));
-    rows->removeWidget(note);
-    mappingRows->addWidget(note);
+    if (volume) {
+        ui::setTreeLook(note, ui::looks::font(chrome::descriptionText));
+    } else {
+        ui::setTreeLook(note, ui::looks::font(chrome::descriptionText).slanted());
+        auto *invert = checklistOption(card, "invertLandscapeButtons",
+                                       strings::get("buttons.invert_landscape"),
+                                       strings::get("buttons.invert_landscape_hint"), false);
+        invert->setChecked(draft->value(pageButtons::invertLandscapeKey).toBool());
+        if (landscape && buttons.size() == 2) {
+            if (invert->isChecked())
+                diagram->swapKeyPositions();
+            connect(invert, &QCheckBox::toggled, diagram, &ButtonDiagram::swapKeyPositions);
+        }
+        connect(invert, &QCheckBox::toggled, card, [draft](bool checked) {
+            if (checked)
+                draft->insert(pageButtons::invertLandscapeKey, true);
+            else
+                draft->remove(pageButtons::invertLandscapeKey);
+        });
+        rows->addWidget(invert);
+    }
     auto *cancel = ui::makeModalButton(
-            card, { strings::get("common.cancel"), "rrButtonControlsCancel" }, false);
-    auto *done = ui::makeModalButton(card, { strings::get("common.done"), "rrButtonControlsDone" },
-                                     true);
+            card, { strings::get("common.cancel"), "settingsButtonControlsCancel" }, false);
+    auto *done = ui::makeModalButton(
+            card, { strings::get("common.done"), "settingsButtonControlsDone" }, true);
     card->adaptiveActions({ cancel, done });
     connect(cancel, &QPushButton::clicked, this, [this] { dismissSheet(); });
     connect(done, &QPushButton::clicked, this, [this, draft, chosen] {

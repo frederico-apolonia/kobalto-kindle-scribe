@@ -1,0 +1,1051 @@
+#include "suite.h"
+
+#include "fixture.h"
+#include "publication/local_resources.h"
+#include "reading/reader_session.h"
+#include "storage/record_writer.h"
+#include <QProgressBar>
+#include <QTextStream>
+
+using namespace desktop_tests;
+
+// Home publishes repeatedly without consuming the final close or replacing the reader.
+void DesktopTests::liveBackgroundCheckpoints()
+{
+    QTemporaryDir directory;
+    storage::Paths paths{ directory.path() };
+    bool hidden = false;
+    int publications = 0;
+    storage::RecordWriter writer(storage::RecordWriter::Delivery::All);
+    const auto services = [&] {
+        auto result = desktop::readerHostServices();
+        result.lifecycle.suspended = [&] { return hidden; };
+        result.lifecycle.publishProgress = [&](int page, int pages, bool, const QString &,
+                                               ReaderLifecycle::Acknowledge acknowledge) {
+            QVERIFY(page >= 0 && pages > page);
+            QVERIFY(acknowledge);
+            const ReadingProgress row{ "profile/book", QString::number(page), ++publications, 1,
+                                       true };
+            writer.post(
+                    [acknowledge, row] {
+                        acknowledge(row);
+                        return true;
+                    },
+                    [](bool) {});
+        };
+        return result;
+    };
+    ReaderLifecycleController controller(paths, engineFontInputs(*assets, {}, {}),
+                                         placeholderFontFamily(*assets, *copies), services,
+                                         [](Qt::ScreenOrientation) { });
+    const auto drain = qScopeGuard([&] {
+        if (!controller.idle()) {
+            controller.closeForShutdown();
+            if (!QTest::qWaitFor([&] { return controller.idle(); }, 10000))
+                QTest::qFail("Reader did not drain", __FILE__, __LINE__);
+        }
+    });
+    connect(&controller, &ReaderLifecycleController::opened, &controller,
+            [&] { controller.window()->show(); });
+    QSignalSpy opened(&controller, &ReaderLifecycleController::opened);
+    const PositionCodec codec{ [](const Engine &, const QString &value, QString *) {
+                                  return value == "unmapped" ? QString{} : value;
+                              },
+                               [](const Engine &, QString *) { return QString{}; },
+                               [](const QString &) { return QString{}; } };
+    controller.setHostProgress(codec, { "profile/book", {}, 0, 1, true });
+    controller.open(book, QSize(600, 800));
+    QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 10000);
+    auto *reader = controller.window();
+    const auto baseline = [&] {
+        return ReadingProgress::fromJson(
+                controller.savedState(book).value("nickel_progress").toObject());
+    };
+    for (int cycle = 1; cycle <= 3; ++cycle) {
+        hidden = cycle == 2;
+        bool saved = false;
+        reader->checkpointForBackground([&](bool ok) { saved = ok; });
+        QTRY_VERIFY(saved);
+        QTRY_COMPARE(baseline().modified, cycle);
+        hidden = false;
+        QCoreApplication::processEvents();
+        reader->checkpoint();
+        QCOMPARE(baseline().modified, cycle);
+        QCOMPARE(controller.window(), reader);
+        QVERIFY(controller.reading());
+    }
+    const auto position = [&] {
+        return reader->automation().inspect().value("position").toString();
+    };
+    const auto first = position();
+    QVERIFY(!first.isEmpty());
+    reader->pageButton(1);
+    QTRY_VERIFY(reader->readyForPresentation() && position() != first);
+    const auto second = position();
+    int result = 0;
+    const auto resume = [&](const QString &target, int timestamp) {
+        result = 0;
+        reader->resumeHostProgress(
+                { "profile/book", target, timestamp, 1, true }, [] { return true; },
+                [&](bool exact) { result = exact ? 1 : -1; });
+    };
+    resume(first, 1);
+    QTRY_COMPARE(result, 1);
+    QCOMPARE(position(), first);
+    QTRY_COMPARE(baseline().location, first);
+    resume(second, 5);
+    QTRY_COMPARE(result, 1);
+    QCOMPARE(position(), second);
+    QTRY_COMPARE(baseline().location, second);
+    resume("unmapped", 6);
+    QTRY_COMPARE(result, -1);
+    QCOMPARE(position(), second);
+    QCOMPARE(baseline().location, second);
+
+    // Android Back can cancel an Open With switch during the first save.
+    reader->close();
+    QVERIFY(reader->exitPending());
+    reader->cancelSwitchExit();
+    QTRY_VERIFY(!reader->exitPending() && !reader->pendingStorageSave());
+    QVERIFY(controller.reading() && controller.window() == reader && reader->isEnabled());
+    QCOMPARE(position(), second);
+    QCOMPARE(opened.count(), 1);
+    reader->close();
+    QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+    QCOMPARE(publications, 4);
+    QTRY_COMPARE(baseline().modified, 4);
+}
+
+// Checks that a second controller in the same process does not recover the first one's active reading session.
+void DesktopTests::sameProcessReadersDoNotRecoverEachOther()
+{
+    QTemporaryDir directory;
+    storage::Paths paths{ directory.path() };
+    const auto services = [] {
+        auto result = desktop::readerHostServices();
+        result.lifecycle.suspended = [] { return false; };
+        return result;
+    };
+    ReaderLifecycleController first(paths, engineFontInputs(*assets, {}, {}),
+                                    placeholderFontFamily(*assets, *copies), services,
+                                    [](Qt::ScreenOrientation) { });
+    ReaderLifecycleController second(paths, engineFontInputs(*assets, {}, {}),
+                                     placeholderFontFamily(*assets, *copies), services,
+                                     [](Qt::ScreenOrientation) { });
+    const auto drain = qScopeGuard([&] {
+        second.close();
+        first.close();
+        if (!QTest::qWaitFor([&] { return first.idle() && second.idle(); }, 10000))
+            QTest::qFail("Readers did not drain", __FILE__, __LINE__);
+    });
+    connect(&first, &ReaderLifecycleController::opened, &first, [&] { first.window()->show(); });
+    connect(&second, &ReaderLifecycleController::opened, &second, [&] { second.window()->show(); });
+    QSignalSpy firstOpened(&first, &ReaderLifecycleController::opened);
+    QSignalSpy secondOpened(&second, &ReaderLifecycleController::opened);
+    first.open(book, QSize(600, 800), "first-window");
+    QTRY_COMPARE_WITH_TIMEOUT(firstOpened.count(), 1, 10000);
+    QTRY_VERIFY(first.window()->readyForPresentation());
+    // Put an active interval on disk before testing recovery ownership.
+    first.window()->checkpoint();
+    second.open(book, QSize(600, 800), "second-window");
+    QTRY_COMPARE_WITH_TIMEOUT(secondOpened.count(), 1, 10000);
+    QTRY_VERIFY(second.window()->readyForPresentation());
+    int live = 0;
+    QVERIFY(storage::profileTransaction(paths.directory, [&](QSqlDatabase &db) {
+        QSqlQuery query(db);
+        if (!query.exec(
+                    "SELECT COUNT(*) FROM reading_sessions WHERE source_key='first-window' AND status='active'")
+            || !query.next())
+            return false;
+        live = query.value(0).toInt();
+        return true;
+    }));
+    QCOMPARE(live, 1);
+}
+
+void DesktopTests::readerInspection()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    storage::Paths paths{ directory.filePath("profile") };
+    ReaderLifecycleController controller(
+            paths, fixtureFonts(), fixturePlaceholder(),
+            [] { return desktop::readerHostServices(); }, [](Qt::ScreenOrientation) {});
+    std::atomic_int inspections{ 0 }, onGui{ 0 };
+    initializeDiagnostics(directory.path());
+    pauseDiagnostics(false);
+    setDiagnosticObserver([&](const QJsonObject &event) {
+        if (event.value("event").toString() == "publication-inspect") {
+            ++inspections;
+            if (QThread::currentThread() == qApp->thread())
+                ++onGui;
+        }
+    });
+    const auto drain = qScopeGuard([&] {
+        controller.close();
+        if (!QTest::qWaitFor([&] { return controller.idle(); }, 10000))
+            QTest::qFail("Reader did not drain", __FILE__, __LINE__);
+        setDiagnosticObserver({});
+        pauseDiagnostics(true);
+    });
+    QSignalSpy opened(&controller, &ReaderLifecycleController::opened);
+    QSignalSpy failed(&controller, &ReaderLifecycleController::failed);
+    const auto path = directory.filePath("broken.epub");
+    const auto id = QUrl::fromLocalFile(path).toString();
+    const auto state = paths.bookState(id);
+    QVERIFY(QDir().mkpath(QFileInfo(state).absolutePath()));
+    QFile corrupt(state);
+    QVERIFY(corrupt.open(QIODevice::WriteOnly));
+    QCOMPARE(corrupt.write("{"), 1);
+    corrupt.close();
+    const QSize size(600, 800);
+    controller.open(directory.filePath("unknown.xyz"), size);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(failed.takeFirst().first().toString(),
+             QStringLiteral("Kobalt can't open this file format."));
+    QCOMPARE(inspections.load(), 0);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt == 1) {
+            QFile malformed(path);
+            QVERIFY(malformed.open(QIODevice::WriteOnly));
+            QCOMPARE(malformed.write("invalid"), 7);
+        } else if (attempt == 2) {
+            QVERIFY(QFile::remove(path));
+            auto files = test::lookupBook();
+            files["META-INF/license.lcpl"] = "{}";
+            QVERIFY(writeBook(directory.path(), "broken.epub", files));
+        }
+        controller.open(path, size);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.takeFirst().first().toString(), QStringLiteral("Couldn't open this book"));
+        QCOMPARE(inspections.load(), attempt);
+        QVERIFY(corrupt.open(QIODevice::ReadOnly));
+        QCOMPARE(corrupt.readAll(), QByteArray("{"));
+        corrupt.close();
+    }
+    QVERIFY(QFile::remove(state));
+    QVERIFY(QDir().mkpath(directory.filePath("state")));
+    QFile legacy(directory.filePath("state/broken.json"));
+    QVERIFY(legacy.open(QIODevice::WriteOnly));
+    QVERIFY(legacy.write(QJsonDocument(QJsonObject{ { "book", id } }).toJson()) > 0);
+    legacy.close();
+    controller.open(path, size);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(inspections.load(), 3);
+    QVERIFY(legacy.exists() && !QFileInfo::exists(state));
+    QCOMPARE(storage::readBookState(paths, id).status, storage::ReadStatus::Missing);
+
+    connect(&controller, &ReaderLifecycleController::opened, &controller,
+            [&] { controller.window()->show(); });
+    controller.open(book, size);
+    QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 30000);
+    QCOMPARE(inspections.load(), 4);
+    QTRY_VERIFY(controller.window()->canReload());
+    QVERIFY(controller.reload(size));
+    QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 2, 30000);
+    QCOMPARE(inspections.load(), 5);
+    QCOMPARE(onGui.load(), 0);
+    failed.clear();
+    for (bool shortNote : { false, true }) {
+        controller.close();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+        opened.clear();
+        // Android stores imports and folder copies under hashed names.
+        controller.setOpeningResources(
+                [](OpenRequest &request) { request.syncFilename = QStringLiteral("Morning.md"); });
+        QFile note(directory.filePath(shortNote ? "short.markdown" : "c0ffee.Md"));
+        QVERIFY(note.open(QIODevice::WriteOnly));
+        const auto text = shortNote
+                ? QByteArray("# Hi\n\nA note.")
+                : "# Hello\n\n" + QByteArray("One **short** paragraph.\n\n").repeated(100);
+        QCOMPARE(note.write(text), text.size());
+        note.close();
+        controller.open(note.fileName(), size);
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count() == 1 || !failed.isEmpty(), 5000);
+        if (!failed.isEmpty())
+            QFAIL(qPrintable(failed.first().first().toString()));
+        QTRY_VERIFY(controller.window()->canReload());
+        QTRY_COMPARE(controller.lastBook().value("path").toString(), note.fileName());
+        QCOMPARE(controller.lastBook().value("title").toString(), "Morning");
+        QVERIFY(controller.reload(size));
+        if (shortNote) {
+            // A one-page note is on its last page. Answer the usual finish
+            // question during the close and let the requested reload continue.
+            QPushButton *choice = nullptr;
+            QTRY_VERIFY(controller.window()
+                        && (choice = controller.window()->findChild<QPushButton *>("stillReading"))
+                        && choice->isVisible() && choice->isEnabled());
+            choice->click();
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(opened.count() == 2 || !failed.isEmpty(), 5000);
+        if (!failed.isEmpty())
+            QFAIL(qPrintable(failed.first().first().toString()));
+        QTRY_VERIFY(controller.window()->canReload());
+        QVERIFY(!controller.window()->findChild<QWidget *>("finishBook"));
+        QCOMPARE(controller.lastBook().value("title").toString(), "Morning");
+        QCOMPARE(inspections.load(), 5); // No ZIP inspection on either opening.
+    }
+}
+
+// Returning to the shelf releases the document. Prepared fonts and saved progress survive.
+void DesktopTests::readerReleasesClosedBook()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto copy = directory.filePath("copy.epub");
+    QVERIFY(QFile::copy(book, copy));
+    storage::Paths paths{ directory.filePath("profile") };
+    ReaderLifecycleController controller(
+            paths, fixtureFonts(), fixturePlaceholder(),
+            [] { return desktop::readerHostServices(); }, [](Qt::ScreenOrientation) {});
+    controller.setDocumentCacheDirectory(paths.documentCache());
+    std::atomic_int inspections{ 0 }, hits{ 0 }, prepared{ 0 };
+    initializeDiagnostics(directory.path());
+    pauseDiagnostics(false);
+    setDiagnosticObserver([&](const QJsonObject &event) {
+        const auto name = event.value("event").toString();
+        if (name == "publication-inspect")
+            ++inspections;
+        if (name == "reader-fonts-prepared")
+            ++prepared;
+        if (name == "opening-phases" && event.value("retained_book_hit").toBool())
+            ++hits;
+    });
+    const auto drain = qScopeGuard([&] {
+        controller.closeForShutdown();
+        if (!QTest::qWaitFor([&] { return controller.idle(); }, 10000))
+            QTest::qFail("Reader did not drain", __FILE__, __LINE__);
+        setDiagnosticObserver({});
+        pauseDiagnostics(true);
+    });
+    const QSize size(600, 800);
+    connect(&controller, &ReaderLifecycleController::opened, &controller,
+            [&] { controller.window()->show(); });
+    const auto open = [&](const QString &path) {
+        const int checked = inspections.load(), before = hits.load();
+        controller.open(path, size);
+        return QTest::qWaitFor(
+                       [&] {
+                           return controller.reading()
+                                   && controller.window()->readyForPresentation();
+                       },
+                       10000)
+                && inspections == checked + 1 && hits == before;
+    };
+    const auto leave = [&] {
+        controller.window()->close();
+        return QTest::qWaitFor([&] { return controller.idle(); }, 10000);
+    };
+    controller.prepareReaderControls(size);
+    controller.prepareReaderControls(size);
+    QVERIFY(open(copy));
+    QCOMPARE(prepared.load(), 1);
+    const auto position = [&] {
+        return controller.window()->automation().inspect().value("position");
+    };
+    const auto start = position();
+    controller.window()->pageButton(1);
+    QTRY_VERIFY(controller.window()->readyForPresentation() && position() != start);
+    const auto next = position();
+    QVERIFY(leave());
+    QVERIFY(open(copy));
+    QCOMPARE(position(), next);
+    QVERIFY(leave());
+    controller.prepareReaderControls(size);
+    QVERIFY(open(copy));
+    QCOMPARE(position(), next);
+    QVERIFY(leave());
+
+    // Same bytes under a different identity must not inherit the previous position.
+    QVERIFY(open(book));
+    QCOMPARE(position(), start);
+    QVERIFY(leave());
+    QVERIFY(open(copy));
+    QCOMPARE(position(), next);
+    QVERIFY(leave());
+    QVERIFY(controller.resetBook(copy));
+    QVERIFY(open(copy));
+    QCOMPARE(position(), start);
+    QVERIFY(leave());
+    controller.prepareReaderControls(size);
+    QSignalSpy closed(&controller, &ReaderLifecycleController::closed);
+    controller.requestClose(ReaderLifecycleController::CloseReason::Usb);
+    QTRY_COMPARE(closed.count(), 1);
+    QVERIFY(controller.idle());
+    QVERIFY(open(copy));
+    QVERIFY(leave());
+
+    controller.setDocumentCacheDirectory({});
+    QVERIFY(open(copy));
+    QVERIFY(leave());
+    QVERIFY(open(copy));
+    QVERIFY(leave());
+
+    // A replacement at the same path must open its own publication.
+    const auto previous = controller.lastBook().value("title");
+    QVERIFY(QFile::remove(copy));
+    QVERIFY(writeBook(directory.path(), "copy.epub", test::lookupBook()));
+    QVERIFY(open(copy));
+    QTRY_VERIFY(controller.lastBook().value("title") != previous);
+}
+
+// Checks that a host with a parsed-book folder saves the book
+// when the reader closes and that the next opening builds the whole book
+// from there. The menu shows the hourglass while the book is laid out,
+// but not for a quick load from the cache.
+void DesktopTests::readerReopensParsedBook()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    storage::Paths paths{ directory.path() };
+    library::Store store(paths.directory, std::make_shared<library::LocalSource>());
+    QVERIFY(storage::updatePreferences(paths.preferences(), {},
+                                       { { "show_recent_books", false } }));
+    // Hybrid saves only the whole book, once a page turn has shown it.
+    renderingMode::setOverride(2);
+    const int quiet = renderingMode::buildQuietMilliseconds();
+    renderingMode::setBuildQuietMilliseconds(400);
+    const auto restoreMode = qScopeGuard([quiet] {
+        renderingMode::setOverride(-1);
+        renderingMode::setBuildQuietMilliseconds(quiet);
+    });
+    // The engine worker sends these events.
+    std::atomic_int built{ 0 }, fromCache{ 0 }, wholeRenders{ 0 }, saves{ 0 }, savedBooks{ 0 };
+    std::atomic_int estimates{ 0 }, attempts{ 0 };
+    QTemporaryDir logs;
+    QVERIFY(logs.isValid());
+    initializeDiagnostics(logs.path());
+    pauseDiagnostics(false);
+    setDiagnosticObserver([&](const QJsonObject &event) {
+        const auto name = event.value("event").toString();
+        if (name == "engine-work-start" && event.value("work") == "Full document")
+            ++attempts;
+        if (name == "engine-work-end" && event.value("work") == "Page estimates"
+            && event.value("completed").toBool())
+            ++estimates;
+        if (name == QLatin1String("full-document-ready")) {
+            ++(event.value("from_cache").toBool() ? fromCache : built);
+        } else if (name == QLatin1String("render-end")
+                   && event.value("book_fraction").toDouble() < 0) {
+            ++wholeRenders;
+        } else if (name == QLatin1String("document-cache-save")) {
+            ++saves;
+            if (event.value("saved").toBool())
+                ++savedBooks;
+        }
+    });
+    const auto quietLog = qScopeGuard([] {
+        setDiagnosticObserver({});
+        pauseDiagnostics(true);
+    });
+    const auto services = [] {
+        auto result = desktop::readerHostServices();
+        result.lifecycle.suspended = [] { return false; };
+        // The device status row, where the hourglass shows.
+        result.display.devicePreview = [] { return true; };
+        return result;
+    };
+    // Opens the book and the menu, waits for the whole book, shows it and
+    // closes. Reports whether the menu showed the hourglass.
+    const auto read = [&](bool &counted) {
+        ReaderLifecycleController controller(paths, fixtureFonts(), fixturePlaceholder(), services,
+                                             [](Qt::ScreenOrientation) { });
+        controller.setDocumentCacheDirectory(paths.documentCache());
+        QSignalSpy opened(&controller, &ReaderLifecycleController::opened);
+        connect(&controller, &ReaderLifecycleController::opened, &controller,
+                [&] { controller.window()->show(); });
+        const int whole = built + fromCache;
+        controller.open(book, QSize(600, 800));
+        if (!QTest::qWaitFor([&] { return opened.count() == 1; }, 30000)) {
+            qWarning("The book did not open");
+            return false;
+        }
+        controller.enableRecentBooks(store);
+        if (!controller.window()->recentBooksEnabled())
+            return false;
+        auto *page = controller.window()->findChild<QWidget *>("readingPage");
+        if (!page) {
+            qWarning("No reading page");
+            return false;
+        }
+        QTest::mouseClick(page, Qt::LeftButton, {}, page->rect().center());
+        auto *menu = controller.window()->findChild<QWidget *>("readingMenuSettings");
+        if (!QTest::qWaitFor([&] { return menu && menu->isVisible(); }, 3000)) {
+            qWarning("The menu did not open");
+            return false;
+        }
+        auto *label = controller.window()->findChild<QLabel *>("menuSession");
+        counted = false;
+        if (!QTest::qWaitFor(
+                    [&] {
+                        counted = counted || (label && !label->accessibleName().isEmpty());
+                        return built + fromCache > whole;
+                    },
+                    15000)) {
+            qWarning("The whole book was not ready");
+            return false;
+        }
+        QTest::mouseClick(page, Qt::LeftButton, {}, page->rect().center());
+        const int rendersBefore = wholeRenders;
+        for (int turn = 0; turn < 3 && wholeRenders == rendersBefore; ++turn) {
+            test::skipPageTurnWindow();
+            controller.window()->pageButton(1);
+            if (QTest::qWaitFor([&] { return wholeRenders > rendersBefore; }, 3000))
+                break;
+        }
+        if (wholeRenders == rendersBefore) {
+            qWarning("The reader did not show the whole book");
+            return false;
+        }
+        const int savesBefore = saves;
+        // Leave the book as a reader does. The controller's own close is
+        // for shutdown and does not keep the book.
+        controller.window()->close();
+        if (!QTest::qWaitFor([&] { return controller.idle() && saves > savesBefore; }, 30000)) {
+            qWarning("No save after closing");
+            return false;
+        }
+        return true;
+    };
+    bool counted = false;
+    QVERIFY(read(counted));
+    QCOMPARE(built.load(), 1);
+    QCOMPARE(fromCache.load(), 0);
+    QCOMPARE(savedBooks.load(), 1);
+    QVERIFY(counted);
+    QVERIFY(read(counted));
+    QCOMPARE(built.load(), 1);
+    QCOMPARE(fromCache.load(), 1);
+    QVERIFY(!counted);
+
+    // A cached book still needs a new layout for a different font size.
+    // Let the estimate finish and check that no build was even attempted.
+    ReaderSession reader(fixtureFonts(), fixturePlaceholder());
+    auto lease = std::make_shared<SourceLease>();
+    reader.setEditingAppearance(true);
+    bool opened = false;
+    reader.open({ book,
+                  book,
+                  QSize(600, 800),
+                  {},
+                  {},
+                  lease,
+                  localResourceFactory(book, lease),
+                  {},
+                  paths.documentCache() },
+                [&](OpeningResult result) { opened = result.ready(); });
+    QTRY_VERIFY(opened);
+    QTRY_VERIFY(reader.state().value("whole_book_cached").toBool());
+    QTRY_VERIFY(reader.state().value("rough_pages").toInt() > 0);
+    const int before = attempts.load();
+    const int rounds = estimates.load();
+    renderingMode::setBuildQuietMilliseconds(0);
+    reader.editAppearance(appearance::Patch({ { "font_pixels", reader.fontSize() + 2 } }));
+    reader.setEditingAppearance(false);
+    QTRY_VERIFY(!reader.busy());
+    QVERIFY(reader.error().isEmpty());
+    reader.requestPagination();
+    QVERIFY(reader.paginationDeferred());
+    QTRY_VERIFY(estimates > rounds);
+    QCOMPARE(attempts.load(), before);
+    QVERIFY(reader.turn(1));
+    QTRY_VERIFY(!reader.busy());
+    QVERIFY(!reader.paginationDeferred());
+    QTRY_VERIFY_WITH_TIMEOUT(reader.state().value("whole_book_ready").toBool(), 10000);
+    QCOMPARE(fromCache.load(), 2);
+
+    reader.editAppearance(appearance::Patch(
+            { { "font_pixels", reader.fontSize() + 2 }, { "two_columns_landscape", true } }));
+    QTRY_VERIFY(!reader.busy());
+    QVERIFY(reader.paginationDeferred());
+    reader.requestPagination(true);
+    QVERIFY(!reader.paginationDeferred());
+    QTRY_VERIFY_WITH_TIMEOUT(reader.state().value("whole_book_ready").toBool(), 10000);
+
+    // Neither the menu nor Navigate can override the battery choice.
+    reader.setPaginationTiming(renderingMode::Pagination::BatteryEfficient);
+    // Rotation alone changes the column count without starting a grace period.
+    reader.resize({ 800, 600 });
+    QTRY_VERIFY(!reader.busy());
+    QCOMPARE(reader.state().value("columns").toInt(), 2);
+    QVERIFY(!reader.paginationDeferred());
+    // A resize can supersede an edit before its frame reaches the reader.
+    const int pixels = reader.fontSize() + 2;
+    reader.editAppearance(appearance::Patch({ { "font_pixels", pixels } }));
+    reader.resize({ 600, 800 });
+    QTRY_VERIFY(!reader.busy());
+    QCOMPARE(reader.fontSize(), pixels);
+    QCOMPARE(reader.state().value("columns").toInt(), 1);
+    QVERIFY(reader.paginationDeferred());
+    reader.requestPagination(true);
+    QVERIFY(reader.paginationDeferred());
+    renderingMode::setBuildQuietMilliseconds(60000);
+    reader.setPaginationTiming(renderingMode::Pagination::Quick);
+    QTRY_VERIFY_WITH_TIMEOUT(reader.state().value("whole_book_ready").toBool(), 10000);
+
+    // A taller header changes the reading area, even if the screen also rotated.
+    for (const auto viewport : { QSize(600, 760), QSize(800, 540) }) {
+        reader.setPaginationTiming(renderingMode::Pagination::BatteryEfficient);
+        reader.requestAppearance(reader.requestedAppearance(), viewport, -1, true);
+        QTRY_VERIFY(!reader.busy());
+        reader.requestPagination(true);
+        QVERIFY(reader.paginationDeferred());
+        reader.setPaginationTiming(renderingMode::Pagination::Quick);
+        QTRY_VERIFY_WITH_TIMEOUT(reader.state().value("whole_book_ready").toBool(), 10000);
+    }
+}
+
+// Compare the host opening checkpoint, the first idle page and the completed Hybrid count.
+void DesktopTests::readerInterruptedProgress()
+{
+    const QByteArray marker("KOBALT_PROGRESS_CHECKPOINT ");
+    const auto run = [&](const storage::Paths &paths, const QString &stage,
+                         QJsonObject &reference) {
+        const bool seed = stage == "seed";
+        const bool restart = stage == "restart";
+        const bool onOpen = stage.startsWith("opened-");
+        const bool counted = stage.startsWith("counted-");
+        renderingMode::setOverride(seed || restart ? 0 : 2);
+        const auto restore = qScopeGuard([] { renderingMode::setOverride(-1); });
+        ReaderLifecycleController controller(
+                paths, fixtureFonts(), fixturePlaceholder(),
+                [] {
+                    auto services = desktop::readerHostServices();
+                    services.lifecycle.suspended = [] { return false; };
+                    services.diagnostics.detailedStateReports = true;
+                    return services;
+                },
+                [](Qt::ScreenOrientation) {});
+        const auto saved = controller.savedState(book);
+        if (restart) {
+            QCOMPARE(saved.value("position"), reference.value("position"));
+            QCOMPARE(library::savedProgress(saved).percent, reference.value("percent").toInt());
+        }
+        const auto checkpoint = [&] {
+            if (QTest::currentTestFailed())
+                return;
+            auto *reader = controller.window();
+            auto *page = static_cast<ReadingPage *>(reader->findChild<QWidget *>("readingPage"));
+            QVERIFY(page);
+            const auto state = reader->automation().inspect();
+            QVERIFY(state.contains("book_fraction"));
+            QCOMPARE(state.value("whole_book_ready"), QJsonValue(counted));
+            QCOMPARE(state.value("position"), saved.value("position"));
+            QCOMPARE(state.value("main_percent"), saved.value("percent"));
+            QCOMPARE(page->chrome.slotFields[2], headerfooter::Field::BookPercent);
+            QCOMPARE(page->slotContents[2].text,
+                     strings::percentage(saved.value("percent").toInt()));
+            reader->checkpoint();
+            QVERIFY(page->notice != strings::get("reader.could_not_save_reading_position"));
+
+            // A skipped child can also exit successfully. Report the observed counts
+            // to the parent before exiting without running normal shutdown.
+            QJsonObject observation{ { "stage", stage } };
+            for (const auto *key : { "rough_page", "rough_pages", "rough_pages_estimated",
+                                     "main_first_page", "main_last_page" })
+                observation[key] = state.value(key);
+            QTextStream(stdout) << '\n'
+                                << marker
+                                << QJsonDocument(observation).toJson(QJsonDocument::Compact)
+                                << Qt::endl;
+            if (stage.endsWith("interrupt"))
+                std::_Exit(0);
+        };
+        const auto drain = qScopeGuard([&] {
+            if (!controller.idle())
+                controller.close();
+            if (!QTest::qWaitFor([&] { return controller.idle(); }, 10000))
+                QTest::qFail("Progress reader did not drain", __FILE__, __LINE__);
+        });
+        connect(&controller, &ReaderLifecycleController::opened, &controller, [&] {
+            controller.window()->show();
+            // Simulate an immediate background checkpoint before the page settles.
+            if (onOpen)
+                checkpoint();
+        });
+        controller.open(book, QSize(1072, 1448));
+        QTRY_VERIFY_WITH_TIMEOUT(
+                controller.reading() && controller.window()->readyForPresentation(), 15000);
+        auto *reader = controller.window();
+        auto *page = static_cast<ReadingPage *>(reader->findChild<QWidget *>("readingPage"));
+        QVERIFY(page);
+        if (QTest::currentTestFailed())
+            return;
+        const auto inspect = [&] { return reader->automation().inspect(); };
+        QTRY_VERIFY(!inspect().value("busy").toBool());
+        if (seed) {
+            // Leave the cover and bookmark an early passage with nonzero progress.
+            for (int turn = 0; turn < 20 && inspect().value("percent").toInt() == 0; ++turn) {
+                const auto before = inspect().value("position");
+                reader->automation().scriptedPageButton(1);
+                QTRY_VERIFY(!inspect().value("busy").toBool()
+                            && inspect().value("position") != before);
+            }
+            reference = inspect();
+            QVERIFY(reference.value("percent").toInt() > 0);
+            QTest::mouseClick(page, Qt::LeftButton, {}, page->bookmarkCorner().center());
+        }
+        QTRY_VERIFY(page->bookmarked);
+        QCOMPARE(inspect().value("bookmark_count").toInt(), 1);
+        if (restart) {
+            const auto state = inspect();
+            for (const auto *key :
+                 { "position", "page", "pages", "main_first_page", "main_last_page", "percent" })
+                QCOMPARE(state.value(key), reference.value(key));
+            QCOMPARE(page->slotContents[2].text,
+                     strings::percentage(reference.value("percent").toInt()));
+        } else if (!seed && !onOpen) {
+            if (counted) {
+                QTest::mouseClick(page, Qt::LeftButton, {}, page->rect().center());
+                QTRY_VERIFY_WITH_TIMEOUT(inspect().value("whole_book_ready").toBool(), 15000);
+            }
+            checkpoint();
+        }
+        reader->close();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.idle(), 10000);
+    };
+
+    const auto stage = qEnvironmentVariable("KOBALT_TEST_PROGRESS_STAGE");
+    QJsonObject reference;
+    if (!stage.isEmpty()) {
+        run({ QDir::currentPath() }, stage, reference);
+        return;
+    }
+    QTemporaryDir seed;
+    QVERIFY(seed.isValid());
+    const storage::Paths original{ seed.path() };
+    auto layout = headerfooter::presetLayout(headerfooter::Preset::Default);
+    layout.slotFields[2] = headerfooter::Field::BookPercent;
+    QVERIFY(storage::writeJson(original.preferences(),
+                               { { headerfooter::presetKey, "custom" },
+                                 { headerfooter::customKey, headerfooter::toJson(layout) } }));
+    run(original, "seed", reference);
+    if (QTest::currentTestFailed())
+        return;
+    storage::closeProfile();
+    for (const auto *boundary : { "opened-close", "opened-interrupt", "idle-close",
+                                  "idle-interrupt", "counted-close", "counted-interrupt" }) {
+        QTemporaryDir copy;
+        QVERIFY(copy.isValid());
+        const storage::Paths paths{ copy.path() };
+        QVERIFY(QFile::copy(original.database(), paths.database()));
+        QVERIFY(QFile::copy(original.preferences(), paths.preferences()));
+        // The parent owns the child's temporary files even on abrupt exit.
+        QProcess child;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("KOBALT_TEST_PROGRESS_STAGE", boundary);
+        environment.insert("TMPDIR", copy.path());
+        child.setProcessEnvironment(environment);
+        child.setWorkingDirectory(copy.path());
+        child.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        child.start(QCoreApplication::applicationFilePath(), { "readerInterruptedProgress" });
+        const bool finished = child.waitForFinished(45000);
+        if (!finished) {
+            child.kill();
+            child.waitForFinished();
+        }
+        const auto output = QByteArray(boundary) + ": " + child.readAll();
+        QVERIFY2(finished && child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+                 output.constData());
+        QJsonObject observed;
+        for (const auto &line : output.split('\n'))
+            if (line.startsWith(marker))
+                observed = QJsonDocument::fromJson(line.mid(marker.size())).object();
+        QVERIFY2(observed.value("stage").toString() == boundary, output.constData());
+        if (observed.value("stage").toString().startsWith("counted-")) {
+            QCOMPARE(observed.value("rough_pages_estimated"), QJsonValue(false));
+            // Hybrid reports one-based book pages while Accurate uses zero-based pages.
+            QCOMPARE(observed.value("rough_page").toInt(), reference.value("page").toInt() + 1);
+            QCOMPARE(observed.value("rough_pages"), reference.value("pages"));
+            for (const auto *key : { "main_first_page", "main_last_page" })
+                QCOMPARE(observed.value(key), reference.value(key));
+        }
+        run(paths, "restart", reference);
+        storage::closeProfile();
+        if (QTest::currentTestFailed())
+            return;
+    }
+}
+
+// A cold direct launch runs once the current loading screen has painted.
+void DesktopTests::directOpeningWaitsForPaint()
+{
+    QTemporaryDir directory;
+    library::Store store(directory.path(), std::make_shared<library::LocalSource>());
+    shell::StartScreen start(desktop::readerHostServices().display.presentation, store,
+                             [] { return 1; });
+    start.resize(640, 800);
+    int opens = 0;
+    const auto key = QFileInfo(book).absoluteFilePath();
+    QVERIFY(store.addBook(key));
+    start.showOpening(key);
+    QVERIFY(!start.openingThumbnail().isNull());
+    const auto entry = store.index().books.value(key);
+    start.library()->cacheCover(entry, QImage(1024, 1024, QImage::Format_RGB32));
+    start.showOpening(key);
+    QVERIFY(start.openingThumbnail().isNull());
+    start.whenOpeningReady([&] { ++opens; });
+    QCoreApplication::processEvents();
+    QCOMPARE(opens, 0);
+    // Replacing a pending launch drops the callback with the old splash.
+    start.showOpening(key + ".unknown");
+    QVERIFY(start.openingThumbnail().isNull());
+    start.whenOpeningReady([&] { ++opens; });
+    start.show();
+    QTRY_COMPARE(opens, 1);
+    start.repaint();
+    QCoreApplication::processEvents();
+    QCOMPARE(opens, 1);
+}
+
+// A fast Library open skips the loader. A slow one shows the current progress after three seconds.
+void DesktopTests::libraryOpeningDelay()
+{
+    QTemporaryDir directory;
+    library::Store store(directory.path(), std::make_shared<library::LocalSource>());
+    shell::StartScreen start(desktop::readerHostServices().display.presentation, store);
+    start.resize(640, 800);
+    start.show();
+    const auto key = QFileInfo(book).absoluteFilePath();
+    QVERIFY(store.addBook(key));
+    const auto restoreMode = qScopeGuard([] { renderingMode::setOverride(-1); });
+    renderingMode::setOverride(2);
+    auto *library = start.libraryCanvas();
+    QTRY_VERIFY(library->isVisible());
+    // PocketBook Home can clear the panel even when the task is already running.
+    for (int mode : { 0, 2 }) {
+        renderingMode::setOverride(mode);
+        start.hide();
+        // A foreground request refreshes preferences without rebuilding the Library.
+        const bool dark = mode == 2;
+        start.library()->setReaderPreferences({ { "dark_mode", dark } });
+        start.showOpening(key, shell::StartScreen::Origin::Splash);
+        bool started = false;
+        start.whenOpeningReady([&] { started = true; });
+        QVERIFY(!started);
+        start.show();
+        QTRY_VERIFY(started);
+        auto *splash = start.openingCanvas();
+        QVERIFY(splash->isVisible());
+        start.setProgress(openingBarEngine, OpeningStage::Ready);
+        QVERIFY(!splash->content->findChild<QProgressBar *>("openingProgress"));
+        const auto image = splash->viewport()->grab().toImage();
+        const auto background = image.pixel(0, 0);
+        QCOMPARE(background, dark ? qRgb(0, 0, 0) : qRgb(255, 255, 255));
+        int ink = 0;
+        for (int y = image.height() / 4; y < 3 * image.height() / 4; ++y)
+            for (int x = image.width() / 4; x < 3 * image.width() / 4; ++x)
+                ink += image.pixel(x, y) != background;
+        QVERIFY(ink > 0);
+        start.showLibrary();
+    }
+    start.library()->setReaderPreferences({});
+    int opens = 0;
+    const auto open = [&] {
+        start.showOpening(key, shell::StartScreen::Origin::Library);
+        start.whenOpeningReady([&] { ++opens; });
+    };
+    open();
+    QCOMPARE(opens, 1);
+    QVERIFY(library->isVisible() && !library->isInteractive() && !start.libraryShown());
+    QPointer<QWidget> first(start.openingCanvas());
+    QVERIFY(first && !first->isVisible());
+    start.showLibrary();
+    QVERIFY(!first && start.libraryShown() && library->isInteractive());
+
+    start.hide();
+    QSignalSpy presented(&start, &shell::StartScreen::openingPresented);
+    QSignalSpy cancelled(&start, &shell::StartScreen::openingCancelled);
+    start.setUpdatesEnabled(false);
+    start.showOpening(key, shell::StartScreen::Origin::HeldFrame);
+    start.whenOpeningReady([&] { ++opens; });
+    QCOMPARE(opens, 2);
+    start.show();
+    QVERIFY(!start.openingCanvas()->isVisible());
+    start.showLibrary();
+    start.setUpdatesEnabled(true);
+    QCOMPARE(presented.count(), 0);
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    open();
+    QCOMPARE(opens, 3);
+    start.setProgress(openingBarText, OpeningStage::Pages);
+    auto *surface = start.openingCanvas();
+    QTRY_VERIFY(surface->isVisible());
+    QVERIFY(elapsed.elapsed() >= 1350);
+    QCOMPARE(presented.count(), 1);
+    QVERIFY(!surface->content->findChild<QProgressBar *>("openingProgress"));
+    start.setProgress(openingBarEngine, OpeningStage::Ready);
+    QProgressBar *bar = nullptr;
+    QTRY_VERIFY((bar = surface->content->findChild<QProgressBar *>("openingProgress")));
+    QVERIFY(elapsed.elapsed() >= 3000);
+    QCOMPARE(bar->value(), openingBarEngine);
+    QCOMPARE(presented.count(), 1);
+    QCOMPARE(surface->content->findChild<QLabel *>("openingHint")->text(),
+             QLocale().toUpper(strings::get("opening.weak_spot")));
+    auto *cancel = surface->content->findChild<QPushButton *>("openingCancel");
+    QVERIFY(cancel && cancel->isVisible());
+    cancel->click();
+    QTRY_COMPARE(cancelled.count(), 1);
+    start.showLibrary();
+
+    // Exercise the saved mode without the test runner forcing Accurate.
+    const auto pinned = qgetenv("KOBALT_CHAPTER_MODE");
+    qunsetenv("KOBALT_CHAPTER_MODE");
+    const auto restoreEnvironment = qScopeGuard([pinned] {
+        if (!pinned.isNull())
+            qputenv("KOBALT_CHAPTER_MODE", pinned);
+    });
+    renderingMode::setOverride(-1);
+    start.library()->setReaderPreferences({ { "rendering_mode", "accurate" } });
+    elapsed.restart();
+    open();
+    QCOMPARE(opens, 4);
+    surface = start.openingCanvas();
+    QTRY_VERIFY(surface->isVisible());
+    QVERIFY(elapsed.elapsed() >= 700);
+    QCOMPARE(presented.count(), 2);
+    bar = surface->content->findChild<QProgressBar *>("openingProgress");
+    QVERIFY(bar && bar->isHidden());
+    QTRY_VERIFY(bar->isVisible());
+    QCOMPARE(surface->content->findChild<QLabel *>("openingHint")->text(),
+             QLocale().toUpper(strings::get("opening.may_take_a_while")));
+    cancel = surface->content->findChild<QPushButton *>("openingCancel");
+    QVERIFY(cancel && cancel->isVisible());
+    cancel->click();
+    // The superseded opening must not close a newer one.
+    start.showOpening(key);
+    QCoreApplication::processEvents();
+    QCOMPARE(cancelled.count(), 1);
+    start.showLibrary();
+    QVERIFY(start.libraryShown() && library->isInteractive());
+}
+
+void DesktopTests::openingProgressStages_data()
+{
+    QTest::addColumn<bool>("cached");
+    QTest::newRow("engine") << false;
+    QTest::newRow("shelf") << true;
+}
+
+// The opening bar moves in three steps: text, layout and window.
+void DesktopTests::openingProgressStages()
+{
+    QTemporaryDir directory;
+    storage::Paths paths{ directory.path() };
+    ReaderLifecycleController controller(
+            paths, fixtureFonts(), fixturePlaceholder(),
+            [] {
+                auto services = desktop::readerHostServices();
+                services.lifecycle.suspended = [] { return false; };
+                return services;
+            },
+            [](Qt::ScreenOrientation) {});
+    const auto drain = qScopeGuard([&] {
+        controller.close();
+        if (!QTest::qWaitFor([&] { return controller.idle(); }, 10000))
+            QTest::qFail("Opening controller did not drain", __FILE__, __LINE__);
+    });
+    // The host chooses the resource folders on the GUI thread. Opening
+    // those folders must wait for the book's worker job.
+    const auto resourcesOnWorker = std::make_shared<std::atomic_bool>(false);
+    controller.setOpeningResources([resourcesOnWorker](OpenRequest &request) {
+        QCOMPARE(QThread::currentThread(), qApp->thread());
+        QCOMPARE(request.path, book);
+        request.resources = [factory = std::move(request.resources), resourcesOnWorker](
+                                    const auto &sizes, const auto &font, auto rejected) {
+            resourcesOnWorker->store(QThread::currentThread() == engineWorkerState()->thread);
+            return factory(sizes, font, std::move(rejected));
+        };
+    });
+    QVector<int> progress;
+    // The window step gets an event-loop pass before presentation, so a
+    // host that sends paints from its event loop can show it.
+    bool windowStepPassed = false, passedBeforeOpened = false;
+    connect(&controller, &ReaderLifecycleController::openingProgress, &controller,
+            [&](int percent) {
+                progress.append(percent);
+                if (percent == openingBarWindow)
+                    QTimer::singleShot(0, &controller, [&] { windowStepPassed = true; });
+            });
+    QSignalSpy opened(&controller, &ReaderLifecycleController::opened);
+    connect(&controller, &ReaderLifecycleController::opened, &controller,
+            [&] { passedBeforeOpened = windowStepPassed; });
+    QFETCH(bool, cached);
+    QSignalSpy covers(&controller, &ReaderLifecycleController::openingCover);
+    QImage thumbnail;
+    if (cached) {
+        thumbnail = QImage(240, 160, QImage::Format_RGB32);
+        thumbnail.fill(Qt::red);
+    }
+    // The engine has a title and cover by this point, but Cancel must not
+    // advertise a book that the host never presented.
+    bool cancelled = false;
+    const auto cancel = connect(&controller, &ReaderLifecycleController::openingProgress,
+                                &controller, [&](int percent) {
+                                    if (percent == openingBarWindow) {
+                                        cancelled = true;
+                                        controller.close();
+                                    }
+                                });
+    controller.open(book, QSize(600, 800), {}, false, {}, thumbnail);
+    QTRY_VERIFY_WITH_TIMEOUT(cancelled && controller.idle(), 10000);
+    disconnect(cancel);
+    QVERIFY(controller.lastBook().isEmpty());
+    QCOMPARE(opened.count(), 0);
+    covers.clear();
+    progress.clear();
+    windowStepPassed = false;
+    controller.open(book, QSize(600, 800), {}, false, {}, thumbnail);
+    QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 10000);
+    QVERIFY(resourcesOnWorker->load());
+    QCOMPARE(covers.size(), cached ? 0 : 1);
+    if (!cached)
+        QVERIFY(!qvariant_cast<QImage>(covers.first().first()).isNull());
+    QTRY_VERIFY(controller.lastBook().contains("cover"));
+    const auto png =
+            QByteArray::fromBase64(controller.lastBook().value("cover").toString().toLatin1());
+    const auto recent = QImage::fromData(png);
+    QVERIFY(!recent.isNull());
+    QVERIFY(recent.width() <= 120 && recent.height() <= 180);
+    if (cached) {
+        QCOMPARE(recent.size(), QSize(120, 80));
+        QCOMPARE(recent.pixelColor(10, 10), QColor(Qt::red));
+    }
+    QVERIFY(progress.contains(openingBarEngine) && progress.contains(openingBarWindow));
+    QVERIFY(passedBeforeOpened);
+    // A quick engine moves the bar only when the text is parsed and when
+    // the layout is done.
+    QCOMPARE(openingProgressPercent(OpeningStage::Text, 50, 0), 0);
+    QCOMPARE(openingProgressPercent(OpeningStage::Pages, 50, 0), openingBarText);
+    QCOMPARE(openingProgressPercent(OpeningStage::Ready, 0, 0), openingBarEngine);
+    // A slow engine fills each step in coarse parts, never the next step.
+    const auto slow = openingSlowEngineMilliseconds;
+    QCOMPARE(openingProgressPercent(OpeningStage::Content, 0, slow), 0);
+    QCOMPARE(openingProgressPercent(OpeningStage::Text, 50, slow), 16);
+    QCOMPARE(openingProgressPercent(OpeningStage::Pages, 50, slow), 50);
+    QCOMPARE(openingProgressPercent(OpeningStage::Pages, 100, slow), 58);
+    QCOMPARE(openingProgressPercent(OpeningStage::Ready, 100, slow), openingBarEngine);
+    QVERIFY(openingBarText < openingBarEngine && openingBarEngine < openingBarWindow);
+    QCOMPARE(progress.last(), 100);
+    QCOMPARE(progress.count(100), 1);
+    QVERIFY(std::is_sorted(progress.cbegin(), progress.cend()));
+    auto *reader = controller.window();
+    QVERIFY(reader);
+    reader->setUpdatesEnabled(false);
+    reader->show();
+    QVERIFY(platform::screenCleanupPending(reader));
+    // A visible window can still be waiting for its first paint. An automation
+    // step must not close this book or start the next sample in that gap.
+    QVERIFY(reader->automation().busy());
+    reader->setUpdatesEnabled(true);
+    QTRY_VERIFY(!reader->automation().busy());
+    platform::takeScreenCleanup(reader);
+    reader->hide();
+    reader->show();
+    QVERIFY(!platform::screenCleanupPending(reader));
+}

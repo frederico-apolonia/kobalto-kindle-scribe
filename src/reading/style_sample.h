@@ -1,5 +1,6 @@
 #pragma once
-#include "engine/crengine/engine_document.h"
+#include "assets/font_catalog.h"
+#include "engine/types.h"
 #include <QImage>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -25,7 +26,7 @@ struct StyleSampleRequest
     QVector<QJsonValue> values;
     // The reading page size. The sample paginates exactly as a book would.
     QSize page;
-    // Each page is scaled to fit this size after drawing.
+    // Each page is scaled to fit this size. Leave it empty to draw only the crop.
     QSize thumbnail;
     // A full-resolution crop of the first page, from the start of its text,
     // for settings whose effect is too small to see in a scaled page. It ends
@@ -76,13 +77,25 @@ struct StyleSample
     QRect detailArea;
     QVector<QVector<QRect>> spare;
 
-    bool valid() const { return !spreads.isEmpty(); }
+    bool valid() const { return !spreads.isEmpty() || !crops.isEmpty(); }
 };
 
 // Lays out the sample on the shared engine worker and calls `finished` on
-// the GUI thread, unless `context` was destroyed first.
+// the GUI thread, unless `context` was destroyed first. With `yielded`, a
+// background sample calls that instead if reader work overtook its queued job.
 void renderStyleSample(EngineFontInputs fonts, StyleSampleRequest request, QObject *context,
-                       std::function<void(StyleSample)> finished);
+                       std::function<void(StyleSample)> finished,
+                       std::function<void()> yielded = {});
+// Draws a text sample with the engine's fonts on the shared engine worker,
+// without a sample document, and calls `finished` on the GUI thread unless
+// `context` was destroyed first. A sample that cannot be drawn gives a null
+// image.
+void renderTextSample(EngineFontInputs fonts, TextSampleRequest request, QObject *context,
+                      std::function<void(QImage)> finished);
+// Render the fixed Text panel passage on the engine worker in an isolated document.
+QImage drawReadingTextSample(const EngineFontInputs &fonts, QSize page, const QJsonObject &state);
+// Text for the Text Presets gallery, with breakable words near the start.
+void setTextSampleText(TextSampleRequest &request);
 // Reading settings without the book-specific keys a sample cannot use.
 QJsonObject styleSampleSettings(QJsonObject state);
 // Page-break previews use one fixed page, font and size, so the sample shows

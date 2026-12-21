@@ -11,6 +11,8 @@ inline constexpr int designPpi = 300;
 namespace detail {
 inline int ppi = designPpi;
 inline qreal textScale = 1;
+inline qreal platformTextScale = 1;
+inline int interfaceTextSize = 0;
 inline qreal iconScale = 1;
 } // namespace detail
 
@@ -76,14 +78,53 @@ private:
     int value;
 };
 
-// Applies a platform's text size setting. Text grows up to 150%: controls
-// keep their size, and larger text no longer fits their fixed cells and
-// caption columns. Icons in cells grow less, to 120% at the largest step.
-inline void setLargeText(qreal requested)
+// Interface text grows up to 125%: controls keep their size, and larger text
+// no longer fits their fixed cells and caption columns.
+inline constexpr int maximumInterfaceTextSize = 125;
+
+// The text scale a platform's text size setting gives. Any size above the
+// standard one gives the largest interface text.
+inline qreal largeTextScale(qreal requested)
 {
-    const qreal text = qBound<qreal>(1, requested, 1.5);
+    return requested > 1 ? maximumInterfaceTextSize / 100.0 : 1;
+}
+
+inline qreal platformTextScale()
+{
+    return detail::platformTextScale;
+}
+
+namespace detail {
+// Icons in cells grow less than the text, to 110% at the largest size.
+inline void applyTextScale(qreal text)
+{
     setTextScale(text);
     setIconScale(1 + (text - 1) * 0.4);
+}
+} // namespace detail
+
+// The interface text size the reader chose, in percent, or 0 for the
+// platform's size. A size outside 100 to 125% counts as 0.
+inline void setInterfaceTextSize(int percent)
+{
+    detail::interfaceTextSize = percent >= 100 && percent <= maximumInterfaceTextSize ? percent : 0;
+    detail::applyTextScale(detail::interfaceTextSize ? detail::interfaceTextSize / 100.0
+                                                     : platformTextScale());
+}
+
+inline int interfaceTextSize()
+{
+    return detail::interfaceTextSize;
+}
+
+// Applies a platform's text size setting, as the default for a reader who
+// has not chosen a size. Call setInterfaceTextSize() after it for a chosen
+// size.
+inline void setLargeText(qreal requested)
+{
+    detail::platformTextScale = largeTextScale(requested);
+    detail::interfaceTextSize = 0;
+    detail::applyTextScale(detail::platformTextScale);
 }
 
 // A text size in device pixels.

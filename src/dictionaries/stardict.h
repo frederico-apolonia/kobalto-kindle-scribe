@@ -14,7 +14,8 @@ public:
     bool open(const QString &directory, const QString &id, QString *error);
     DictionaryResult lookup(const QString &word);
     static bool prepare(const QString &directory, const QString &id, QString *error,
-                        const std::function<bool()> &cancelled = {});
+                        const std::function<bool()> &cancelled = {},
+                        const std::function<void(qint64, qint64)> &progress = {});
 
 private:
     struct Data;
@@ -31,6 +32,17 @@ public:
                                 std::unique_ptr<DictionaryService> fallback = {});
 
     QVector<DictionaryChoice> choices() const override;
+
+    QString preferredDictionary(const QString &language) const override
+    {
+        return fallback ? fallback->preferredDictionary(language) : QString();
+    }
+
+    void setLanguage(const QString &language) override
+    {
+        if (fallback)
+            fallback->setLanguage(language);
+    }
 
     bool select(const QString &book, const QString &id, QString *error) override;
     DictionaryResult lookup(const QString &book, const QString &word) override;

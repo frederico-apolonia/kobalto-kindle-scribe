@@ -1,5 +1,4 @@
 #include "highlight_store.h"
-#include "support/main_thread.h"
 #include "bookmark_store.h"
 #include "reader_storage.h"
 #include "support/qt_compat.h"
@@ -9,7 +8,6 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QSaveFile>
 #include <QSet>
 
 namespace kobalt {
@@ -24,9 +22,7 @@ bool problem(QString *error, const char *text)
 
 bool write(const QString &path, const QByteArray &bytes)
 {
-    mainthread::BlockingOperation blockingOperation("highlight-write");
-    QSaveFile file(path);
-    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
+    return storage::writeFileAtomically(path, bytes, "highlight-write");
 }
 
 bool colorToken(const QString &color)
@@ -69,6 +65,11 @@ bool validHighlight(const Highlight &h)
 bool validHighlightMetadata(const Highlight &h)
 {
     return validMetadata(h);
+}
+
+bool hasHighlightNote(const Highlight &h)
+{
+    return h.detailsLoaded ? !h.note.isEmpty() : h.compactNote;
 }
 
 QJsonObject highlightJson(const Highlight &h)
@@ -301,7 +302,7 @@ bool HighlightStore::excerpts(const QStringList &ids, QVector<HighlightExcerpt> 
         return false;
     QVector<HighlightExcerpt> result;
     for (const auto &h : full)
-        result.append({ h.id, h.text, h.chapter });
+        result.append({ h.id, h.text, h.chapter, h.note });
     *rows = std::move(result);
     return true;
 }
@@ -311,6 +312,7 @@ void HighlightStore::dropDetails()
     if (!compact_)
         return;
     for (auto &h : highlights_) {
+        h.compactNote = hasHighlightNote(h);
         h.text.clear();
         h.chapter.clear();
         h.note.clear();

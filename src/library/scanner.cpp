@@ -1,57 +1,101 @@
 #include "scanner.h"
+#include "publication/book_provider.h"
+#if QT_VERSION >= QT_VERSION_CHECK(5, 4, 0)
+#  include <QStorageInfo>
+#endif
+#include "support/qt_compat.h"
 #include "book_metadata.h"
-#include <QCryptographicHash>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QEvent>
+#include "support/main_thread.h"
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QSaveFile>
+#include <QUuid>
 
 namespace kobalt::library {
 namespace {
-bool hiddenPath(const QString &root, const QString &directory)
+// QThread::create arrived in Qt 5.10; firmware 4 has Qt 5.2.
+class FunctionThread final : public QThread
 {
-    for (const auto &part : QDir(root).relativeFilePath(directory).split('/'))
-        if (part.startsWith('.') && part != QLatin1String("."))
-            return true;
-    return false;
-}
+public:
+    explicit FunctionThread(std::function<void()> body) : body(std::move(body)) { }
+
+protected:
+    void run() override { body(); }
+
+private:
+    std::function<void()> body;
+};
 } // namespace
 
 bool isBookName(const QString &name)
 {
-    return name.endsWith(QLatin1String(".epub"), Qt::CaseInsensitive) && !name.startsWith('.');
+    return !name.startsWith('.') && BookProviders::builtIn().resolve({ name });
 }
 
-QString coverName(const QString &key)
+QString saveCover(const QString &directory, const QImage &cover)
 {
-    return QString::fromLatin1(
-                   QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha1).toHex())
-            + ".png";
+    if (cover.isNull())
+        return {};
+    // Qt 5.2 has no QUuid::WithoutBraces.
+    const auto name = QUuid::createUuid().toString().mid(1, 36) + ".png";
+    QSaveFile file(directory + '/' + name);
+    return file.open(QIODevice::WriteOnly) && cover.save(&file, "PNG") && file.commit() ? name
+                                                                                        : QString();
+}
+
+bool Source::canRead(const Book &book)
+{
+    const QFileInfo file(book.key);
+    return file.isAbsolute() && !book.key.startsWith(':') && file.isFile() && file.isReadable();
+}
+
+bool LocalSource::available(const QString &folder) const
+{
+    if (options.removableRoot.isEmpty() || folder != options.removableRoot)
+        return true;
+#if QT_VERSION >= QT_VERSION_CHECK(5, 4, 0)
+    return QStorageInfo(folder).rootPath() == folder;
+#else
+    // Kobo firmware 4 has Qt 5.2 and does not configure a removable root.
+    return false;
+#endif
 }
 
 bool LocalSource::list(const Folder &folder, QVector<Entry> &files,
                        const std::atomic<bool> &cancelled)
 {
     const QFileInfo root(folder.key);
-    if (!root.isDir() || !root.isReadable())
+    if (!root.isDir() || !root.isReadable() || !available(folder.key))
         return false;
-    // Hidden folders hold application data, not books. Symbolic links are not
-    // followed, so a link back up the tree cannot repeat the walk.
-    QDirIterator walk(folder.key, QDir::Files | QDir::Readable | QDir::NoDotAndDotDot,
-                      QDirIterator::Subdirectories);
-    while (walk.hasNext() && !cancelled.load()) {
-        walk.next();
-        const auto info = walk.fileInfo();
-        if (!isBookName(info.fileName()) || info.isSymLink()
-            || hiddenPath(root.absoluteFilePath(), info.absolutePath()))
-            continue;
-        files.append({ info.absoluteFilePath(), folder.key, info.fileName(), info.size(),
-                       info.lastModified().toMSecsSinceEpoch() });
+    // Do not follow links or enter hidden folders below the selected root.
+    const auto filters = QDir::Files | QDir::Dirs | QDir::Hidden | QDir::Readable
+            | QDir::NoDotAndDotDot | QDir::NoSymLinks;
+    QStringList pending{ root.absoluteFilePath() };
+    while (!pending.isEmpty() && !cancelled.load()) {
+        const QDir directory(pending.takeLast());
+        for (const auto &info : directory.entryInfoList(filters, QDir::Name)) {
+            if (cancelled.load())
+                break;
+            const auto path = info.absoluteFilePath();
+            if (info.isDir()) {
+                if (!info.fileName().startsWith('.'))
+                    pending.append(path);
+                continue;
+            }
+            if (info.fileName().startsWith('.'))
+                continue;
+            if (!isBookName(info.fileName()) || (options.excluded && options.excluded(path)))
+                continue;
+            files.append({ path, folder.key, info.fileName(), info.size(),
+                           info.lastModified().toMSecsSinceEpoch() });
+        }
     }
-    return !cancelled.load();
+    return !cancelled.load() && available(folder.key);
 }
 
 std::unique_ptr<QIODevice> LocalSource::open(const Entry &entry)
@@ -69,20 +113,86 @@ Scanner::Scanner(std::shared_ptr<Source> source, QString coverDirectory, QObject
 
 Scanner::~Scanner()
 {
-    cancel();
-    if (worker) {
-        worker->wait();
-        delete worker;
-    }
+    selected = {};
+    listed = {};
+    read = {};
+    finished = {};
+    finish();
 }
 
-void Scanner::cancel()
+void Scanner::finish()
 {
-    if (cancelled)
-        cancelled->store(true);
+    if (!worker)
+        return;
+    cancelled->store(true);
+    mainthread::blocking("library-scan-finish");
+    worker->wait();
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 }
 
-void Scanner::start(const Index &index, QVector<Folder> folders)
+namespace {
+enum class FolderChoice { Root, Preferred, Unavailable };
+
+struct InspectedBook
+{
+    QString key;
+    BookMetadata metadata;
+};
+
+// Look for a book the Library can actually display. Keep the same folder
+// key in both modes so a change of scope preserves the stored book record.
+FolderChoice listPreferred(Source &source, const Index &index, const Folder &root,
+                           const QString &preferred, QVector<Entry> &files,
+                           const std::atomic<bool> &cancelled, InspectedBook &inspected)
+{
+    // Do not follow a link at any level of the otherwise hidden path.
+    auto path = preferred;
+    while (path.startsWith(root.key + '/')) {
+        const QFileInfo part(path);
+        if (part.isSymLink() || !part.isDir())
+            return FolderChoice::Root;
+        if (!part.isReadable())
+            return FolderChoice::Unavailable;
+        path = part.absolutePath();
+    }
+    if (path != root.key || !source.list({ preferred, {} }, files, cancelled))
+        return FolderChoice::Unavailable;
+    bool found = false;
+    for (auto &file : files) {
+        if (cancelled.load())
+            return FolderChoice::Unavailable;
+        file.folder = root.key;
+        if (found)
+            continue;
+        const auto known = index.books.constFind(file.key);
+        if (known != index.books.constEnd() && known->size == file.size
+            && known->modified == file.modified && known->metadata >= metadataVersion) {
+            found = !known->hidden;
+            continue;
+        }
+        auto device = source.open(file);
+        if (device) {
+            inspected.metadata = readBookMetadata(*device, file.name);
+            found = inspected.metadata.result == BookMetadata::Result::Ok;
+            if (found)
+                inspected.key = file.key;
+        }
+    }
+    return found ? FolderChoice::Preferred : FolderChoice::Root;
+}
+
+bool hasPreferredBooks(const Index &index, const QString &preferred)
+{
+    const auto prefix = preferred + '/';
+    for (const auto &book : index.books)
+        if (!book.hidden && book.key.startsWith(prefix))
+            return true;
+    return false;
+}
+} // namespace
+
+void Scanner::start(const Index &index, QVector<Folder> folders, QStringList singles,
+                    QString preferred, bool useCache)
 {
     if (worker)
         return;
@@ -90,22 +200,106 @@ void Scanner::start(const Index &index, QVector<Folder> folders)
     QPointer<Scanner> guard(this);
     auto stop = cancelled;
     auto access = source;
+    const auto hostBooks = catalogue;
     const auto directory = covers;
-    worker = QThread::create([guard, stop, access, directory, index, folders] {
+    worker = new FunctionThread([=] {
         QDir().mkpath(directory);
         const auto deliver = [guard](std::function<void(Scanner &)> call) {
-            QMetaObject::invokeMethod(guard.data(), [guard, call] {
+            qt::invoke(guard.data(), [guard, call] {
                 if (guard)
                     call(*guard);
             });
         };
+        InspectedBook inspected;
+        const auto readEntry = [&](Source &reader, const Entry &entry) {
+            Book book;
+            book.key = entry.key;
+            book.folder = entry.folder;
+            book.name = entry.name;
+            book.size = entry.size;
+            book.modified = entry.modified;
+            BookMetadata metadata;
+            if (entry.key == inspected.key) {
+                // Reuse the metadata and cover that selected the folder.
+                metadata = std::move(inspected.metadata);
+            } else {
+                auto device = reader.open(entry);
+                if (!device)
+                    return;
+                metadata = readBookMetadata(*device, entry.name);
+            }
+            book.hidden = metadata.result != BookMetadata::Result::Ok;
+            if (book.hidden && (entry.folder.isEmpty() || !reader.available(entry.folder)))
+                return;
+            book.title = metadata.title;
+            book.author = metadata.author;
+            book.series = metadata.series;
+            book.seriesIndex = metadata.seriesIndex;
+            book.metadata = metadataVersion;
+            mainthread::blocking("library-scan-cover");
+            book.cover = saveCover(directory, metadata.cover);
+            deliver([book](Scanner &scanner) {
+                if (scanner.read)
+                    scanner.read(book);
+            });
+        };
+        LocalSource local;
+        for (const auto &key : singles) {
+            if (stop->load())
+                return;
+            const QFileInfo file(key);
+            const auto name = index.books.value(key).name;
+            readEntry(local,
+                      { key,
+                        {},
+                        name.isEmpty() ? file.fileName() : name,
+                        file.size(),
+                        file.lastModified().toMSecsSinceEpoch() });
+        }
         for (const auto &folder : folders) {
             if (stop->load())
                 return;
             QVector<Entry> files;
-            if (!access->list(folder, files, *stop))
+            QString scope;
+            bool switchingToRoot = false;
+            const auto selectFolder = [&] {
+                // A private shelf must not reveal books from the device catalogue.
+                const auto books =
+                        scope.isEmpty() && hostBooks ? hostBooks(*stop) : QVector<HostBook>();
+                if (*stop)
+                    return;
+                deliver([scope, books](Scanner &scanner) {
+                    if (scanner.selected)
+                        scanner.selected(scope, books);
+                });
+            };
+            if (!preferred.isEmpty()) {
+                const auto choice =
+                        listPreferred(*access, index, folder, preferred, files, *stop, inspected);
+                if (stop->load() || choice == FolderChoice::Unavailable)
+                    return;
+                if (choice == FolderChoice::Preferred)
+                    scope = preferred;
+                else {
+                    files.clear();
+                    const QFileInfo root(folder.key);
+                    if (!root.isDir() || !root.isReadable() || !access->available(folder.key))
+                        return;
+                    switchingToRoot = hasPreferredBooks(index, preferred);
+                }
+                // Publish a known shelf before a slow walk of the drive. When
+                // leaving isolation, require a successful listing first.
+                if (!switchingToRoot) {
+                    selectFolder();
+                    if (scope.isEmpty() && useCache)
+                        continue;
+                }
+            }
+            if (scope.isEmpty() && !access->list(folder, files, *stop))
                 continue;
-            const auto plan = index.plan(folder.key, files);
+            if (switchingToRoot)
+                selectFolder();
+            const auto plan = index.plan(folder.key, files, scope);
             const auto removed = plan.removed;
             const auto key = folder.key;
             deliver([key, removed](Scanner &scanner) {
@@ -115,29 +309,7 @@ void Scanner::start(const Index &index, QVector<Folder> folders)
             for (const auto &entry : plan.read) {
                 if (stop->load())
                     return;
-                Book book;
-                book.key = entry.key;
-                book.folder = entry.folder;
-                book.name = entry.name;
-                book.size = entry.size;
-                book.modified = entry.modified;
-                auto device = access->open(entry);
-                const auto metadata = device ? readBookMetadata(*device) : BookMetadata{};
-                book.hidden = metadata.result != BookMetadata::Result::Ok;
-                book.title = metadata.title;
-                book.author = metadata.author;
-                book.series = metadata.series;
-                book.seriesIndex = metadata.seriesIndex;
-                book.metadata = metadataVersion;
-                const auto name = coverName(entry.key), path = directory + '/' + name;
-                if (!metadata.cover.isNull() && metadata.cover.save(path, "PNG"))
-                    book.cover = name;
-                else
-                    QFile::remove(path);
-                deliver([book](Scanner &scanner) {
-                    if (scanner.read)
-                        scanner.read(book);
-                });
+                readEntry(*access, entry);
             }
         }
     });

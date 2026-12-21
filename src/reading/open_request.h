@@ -5,6 +5,8 @@
 #include <QMap>
 
 namespace kobalt {
+struct InspectedSource;
+
 // Prepared by the host after its eligibility and source-open checks. The
 // factory runs on the engine worker and owns values, never borrowed handles.
 // Path is a materialized local archive used for revision/legacy hash checks.
@@ -13,7 +15,7 @@ struct OpenRequest
     QString identity, path;
     QSize size;
     QJsonObject saved;
-    QString platformLocation, layoutCachePath;
+    QString platformLocation;
     std::shared_ptr<SourceLease> lease;
     ResourceFactory resources;
     PositionCodec positions{};
@@ -31,11 +33,25 @@ struct OpenRequest
     QString syncFilename{};
     // A host library can mark a book finished independently of its checkpoint.
     bool restartAtStart = false;
-    // The same optional host cover used by the sleep screen.
-    QString coverImagePath{};
     // Optional icon directory. Read and rasterized once on the opening worker.
     QString customPinsPath{};
     // Optional StarDict folder. Prepare its indexes on the opening worker.
     QString dictionariesPath{};
+    // The Kobo host reuses its original parsed-book cache path.
+    bool migrateKoboDocumentCache = false;
+    // Try after restoring local progress. An unresolvable point keeps that progress.
+    QString exactHostPassage{};
+    // Keep an existing local checkpoint as a fallback when a newer native location wins.
+    QString localFallbackPosition{};
+    bool needPackagePath = false;
+    // A new window for the open book, such as after a text size change.
+    // A finished book keeps its place instead of starting again.
+    bool keepPosition = false;
+    // Only the local last-book record needs a thumbnail.
+    bool captureThumbnail = false;
+    // The host checked this publication for this opening and lease.
+    std::shared_ptr<const InspectedSource> inspected{};
+    // A window calls readerPresented(). Headless sessions have no paint event.
+    bool waitForFirstPaint = false;
 };
 } // namespace kobalt

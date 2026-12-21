@@ -1,0 +1,844 @@
+#include "check.h"
+#include "epub_fixture.h"
+#include "engine_fixtures.h"
+#include "reader_inputs.h"
+#include "engine/blaze/adapter/engine_document.h"
+#include <QCryptographicHash>
+#include <QFile>
+#include <QGuiApplication>
+#include <cstdio>
+
+using namespace kobalt;
+
+namespace {
+// The paragraphs of test::engineBook() all have the same length, so the page
+// height decides how often a page starts a paragraph and a slice can end.
+// Fixed margins keep the slice sizes below independent of the default.
+const QJsonObject settings{ { "font_pixels", 28 },
+                            { "line_spacing_version", 1 },
+                            { "top_margin_pixels", 24 },
+                            { "bottom_margin_pixels", 24 } };
+
+void open(EngineDocument &model, const test::BookFiles &files, QSize viewport = { 600, 800 },
+          int columns = 1, const QJsonObject &extra = {})
+{
+    const auto sizes = kobalt::test::resourceSizes(files);
+    auto source = kobalt::test::memoryResources(files);
+    QString error;
+    auto options = settings;
+    options["columns"] = columns;
+    for (auto it = extra.begin(); it != extra.end(); ++it)
+        options[it.key()] = it.value();
+    require(model.openResources(source, sizes, viewport, options, &error), qPrintable(error));
+}
+
+// Each page as its start and a checksum of its image.
+QString pageRecord(EngineDocument &model)
+{
+    const QImage image = model.image(model.page());
+    return model.pageStart(model.page()) + ' '
+            + QString::fromLatin1(
+                    QCryptographicHash::hash(QByteArray::fromRawData(reinterpret_cast<const char *>(
+                                                                             image.constBits()),
+                                                                     int(image.sizeInBytes())),
+                                             QCryptographicHash::Md5)
+                            .toHex());
+}
+
+// Chapter mode must give the pages of the whole book, pixel for pixel.
+void requireWholeBookPages(const test::BookFiles &files, int slicePages, const char *what,
+                           QSize viewport = { 600, 800 }, int columns = 1,
+                           const QJsonObject &extra = {})
+{
+    EngineDocument model(test::readerFonts());
+    open(model, files, viewport, columns, extra);
+    QStringList whole;
+    for (int page = 0; page < model.pages(); ++page) {
+        require(model.go(page), "Cannot go to a page of the whole book");
+        whole.append(pageRecord(model));
+    }
+    // Chapter mode opens at the position of the whole book.
+    require(model.go(0), "Cannot go back to the first page");
+    model.setChapterSlices(slicePages);
+    QString error;
+    require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+    QStringList chapters{ pageRecord(model) };
+    while (model.turnInWindow(1) && chapters.size() <= 2 * whole.size())
+        chapters.append(pageRecord(model));
+    int differs = 0;
+    while (differs < qMin(whole.size(), chapters.size()) && whole[differs] == chapters[differs])
+        ++differs;
+    if (differs < whole.size() || chapters.size() != whole.size())
+        std::printf("%s: page %d of %d differs (%d in chapter mode)\n", what, differs + 1,
+                    int(whole.size()), int(chapters.size()));
+    require(chapters == whole, what);
+}
+
+test::BookFiles styledBook(const QByteArray &css, const QByteArray &body,
+                           test::BookFiles files = {}, const QByteArray &spine = {})
+{
+    auto text = test::publisherHtml(body);
+    text.replace("</head>", "<link rel=\"stylesheet\" href=\"style.css\"/></head>");
+    files["text.xhtml"] = text;
+    files["style.css"] = css;
+    return test::publisherPackage("en", "Slices", files, "<itemref idref=\"text.xhtml\"/>" + spine);
+}
+
+// Sentences of varied length, so that page breaks fall in many places.
+QByteArray prose(int seed, int sentences)
+{
+    static const QByteArray words[] = { "reader",   "chapter", "keeps", "the",  "page",
+                                        "turning",  "quietly", "while", "a",    "lantern",
+                                        "flickers", "beside",  "old",   "town", "walls" };
+    QByteArray text;
+    for (int sentence = 0; sentence < sentences; ++sentence) {
+        const int length = 4 + (seed * 7 + sentence * 5) % 13;
+        for (int word = 0; word < length; ++word)
+            text += words[(seed * 3 + sentence * 11 + word * 7) % 15]
+                    + QByteArray(word + 1 < length ? " " : ". ");
+    }
+    return text;
+}
+} // namespace
+
+// A long spine item that is laid out in slices must never lay out more
+// than about one slice, and must still give every part of its text, in
+// order, with every position reachable.
+int main(int argc, char **argv)
+{
+    QGuiApplication app(argc, argv);
+#if __has_include(<koblaze.h>)
+    {
+        // Both of the first two layout limits fall inside the same long
+        // paragraph. Turning without time to prepare must still advance.
+        const auto paragraph = QByteArray("<p>") + QByteArray("word ").repeated(740) + "</p>";
+        requireWholeBookPages(styledBook("", paragraph.repeated(3)), 1,
+                              "A turn while growing the same paragraph went back to page one",
+                              { 420, 540 }, 1, { { "font_pixels", 38 } });
+    }
+    {
+        // With this page height each new page starts partway through a paragraph.
+        QByteArray body = "<h1>Chapter One</h1>";
+        for (int i = 0; i < 800; ++i)
+            body += "<p>Paragraph " + QByteArray::number(i)
+                    + ". On a clear afternoon the light spilled through the windows and across "
+                      "the book on the table.</p>";
+        body.replace("<p>Paragraph 675.", "<p id='print675'>Paragraph 675.");
+        const auto files = styledBook("", body);
+        const QSize viewport(1072, 1352);
+        const QJsonObject options{ { "font_pixels", 46 },          { "line_spacing", 150 },
+                                   { "margin_pixels", 48 },        { "top_margin_pixels", 21 },
+                                   { "bottom_margin_pixels", 21 }, { "font_face", "Libron" } };
+        EngineDocument model(test::readerFonts());
+        open(model, files, viewport, 1, options);
+        EngineDocument whole(test::readerFonts());
+        open(whole, files, viewport, 1, options);
+        const int total = whole.pages();
+        const auto late = whole.pageStart(total - 2);
+        model.setChapterSlices(25);
+        require(model.showSpineItems(0, 0) && model.go(0), "Cannot open the long chapter");
+        const int initial = model.pages();
+        require(initial > 1 && initial < total / 2, "Opening laid out the entire long chapter");
+        const auto first = pageRecord(model);
+        SearchBatch batch;
+        int hits = 0;
+        do {
+            batch = model.searchText("Paragraph", batch.cursor, 100, SearchScope::Book, {}, false);
+            hits += batch.hits.size();
+        } while (!batch.done && hits <= 800);
+        require(hits == 800 && batch.done, "Growing a slice skipped or repeated search results");
+        require(model.go(initial - 1), "Cannot reach last complete page");
+        const auto previous = pageRecord(model);
+        int checks = 0;
+        model.prepareAhead([&] { return ++checks < 10; });
+        require(checks >= 10 && model.pages() == initial && pageRecord(model) == previous,
+                "Stopping a growing layout changed the displayed page or visible count");
+        require(whole.go(initial) && model.turnInWindow(1)
+                        && pageRecord(model) == pageRecord(whole),
+                "The first turn after stopping a growing layout landed on the wrong page");
+        require(model.turnInWindow(-1) && pageRecord(model) == previous,
+                "Growing a slice changed the previous page");
+        const QString marker = QStringLiteral("#_doc_fragment_0_ print675");
+        require(whole.goTo(marker) && model.goTo(marker) && model.position() == whole.position()
+                        && pageRecord(model) == pageRecord(whole),
+                "A printed page beyond the initial layout landed on the wrong page");
+        require(model.showSpineItems(0, 0) && model.go(0), "Cannot reopen the long chapter");
+        require(model.goTo(late) && model.pageStart(model.page()) == late,
+                "A saved position beyond the initial layout was lost");
+        require(model.go(0) && pageRecord(model) == first, "Growing a slice changed page one");
+        requireWholeBookPages(files, 25, "Growing a slice changed the chapter", viewport, 1,
+                              options);
+    }
+    {
+        const auto files = styledBook(
+                "p { margin:0; text-indent:0 } .float { float:left; width:6em; height:5em }",
+                "<p class='float'>Sidebar</p><p>Passage beside the note.</p>");
+        EngineDocument book(test::readerFonts());
+        open(book, files);
+        book.image(0);
+        const auto side = book.searchPage("Sidebar", 0).hits;
+        const auto passage = book.searchPage("Passage", 0).hits;
+        require(side.size() == 1 && passage.size() == 1, "Both words must be on the first page");
+        const auto left = book.rangeRects(side.first().start, side.first().end);
+        const auto right = book.rangeRects(passage.first().start, passage.first().end);
+        require(!left.isEmpty() && !right.isEmpty(), "Both words must have text rectangles");
+        require(left.first().top() < right.first().bottom()
+                        && right.first().top() < left.first().bottom()
+                        && left.first().right() < right.first().left(),
+                "Reformatting the paragraph for display must keep its text beside the float");
+    }
+    {
+        // A short spine item is one slice that starts at its first
+        // character. The position of the next spine item, as its contents
+        // entry gives it, also has no text before it, but it is not in that
+        // slice.
+        const auto files = test::engineBook(false, 2, 2);
+        EngineDocument model(test::readerFonts());
+        open(model, files);
+        const auto chapters = model.chapters();
+        require(chapters.size() == 2, "The fixture needs two chapters");
+        const auto first = model.pageStart(0), next = chapters[1].position;
+        model.setChapterSlices(6);
+        QString error;
+        require(model.showSpineItems(1, 1, &error), qPrintable(error));
+        require(model.goTo(next), "Cannot go to the second spine item");
+        require(!model.previewTurn(-1, {}, {}, { next }).bookmarked,
+                "The preview of the page before marked the start of the next spine item");
+        require(model.turnInWindow(-1) && model.spineItemOf(model.position()) == 0,
+                "Cannot turn back to the first spine item");
+        require(model.pagesOf({ first, next }) == QVector<int>({ 0, -1 }),
+                "The start of the next spine item has a page in the slice before it");
+    }
+    {
+        // A slice ends before the last pages of its layout. Until the next
+        // slice is laid out, those pages show its start, and the text on
+        // them is on those pages.
+        QByteArray body;
+        for (int part = 0; part < 80; ++part)
+            body += "<p>" + prose(part, 2 + part % 5) + "</p>";
+        EngineDocument model(test::readerFonts());
+        open(model, styledBook({}, body));
+        model.setChapterSlices(1);
+        QString error;
+        require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+        for (int turn = 0; turn < 40 && model.spineItemOf(model.position()) == 0; ++turn) {
+            require(model.pagesOf({ model.pageStart(model.page()) })
+                            == QVector<int>({ model.page() }),
+                    "A shown page of a slice has no page for its own start");
+            // The last block of the layout runs past the end of the slice.
+            for (const auto &hit : model.searchPage("the", model.page()).hits)
+                require(model.pagesOf({ hit.start }) == QVector<int>({ model.page() }),
+                        "Text on a shown page of a slice has no page");
+            if (!model.turnInWindow(1))
+                break;
+        }
+    }
+    {
+        // Small spine items share a window. The spine item after the window
+        // has no page in it either.
+        const auto files = test::engineBook(false, 3, 2);
+        EngineDocument model(test::readerFonts());
+        open(model, files);
+        const auto chapters = model.chapters();
+        require(chapters.size() == 3, "The fixture needs three chapters");
+        model.setChapterSlices(6);
+        QString error;
+        require(model.showSpineItems(0, 1, &error), qPrintable(error));
+        const auto pages =
+                model.pagesOf({ chapters[0].position, chapters[1].position, chapters[2].position });
+        require(pages.value(0) == 0 && pages.value(1) > 0 && pages.value(2) == -1,
+                "The start of the spine item after the window has a page in it");
+        const auto shown = model.chapters();
+        require(shown.size() == 3 && shown[0].page == pages[0] && shown[1].page == pages[1]
+                        && shown[2].page == -1,
+                "The contents entry after the window has a page in it");
+        // A window that starts inside a chapter counts its pages from the
+        // window start, not from the entry before the window.
+        model.setChapters({ { "One", chapters[0].position, -1, 0 },
+                            { "Three", chapters[2].position, -1, 0 } },
+                          {});
+        require(model.showSpineItems(1, 1, &error) && model.go(0), qPrintable(error));
+        const auto selection = model.chapterSelection(model.chapters());
+        require(selection.current == 0 && selection.page == 1 && selection.pages == model.pages(),
+                "A chapter that starts before the window counts a page too many");
+    }
+    {
+        QByteArray body = "<div class='column'>";
+        for (int i = 0; i < 100; ++i)
+            body += "<p>" + prose(i, 2) + "</p>";
+        const auto files =
+                styledBook(".column {display:flex;flex-direction:column}", body + "</div>");
+        EngineDocument column(test::readerFonts());
+        open(column, files);
+        const int wholePages = column.pages();
+        require(wholePages > 8, "The flex column must span several slices");
+        column.setChapterSlices(2);
+        QString error;
+        require(column.showSpineItems(0, 0, &error), qPrintable(error));
+        require(column.continuesAfter() && column.pages() < wholePages,
+                "A plain flex column laid out the entire chapter in its first slice");
+        requireWholeBookPages(files, 2, "Slicing a plain flex column changed its pages");
+    }
+    {
+        // Gutenberg books start most paragraphs with a line break. The
+        // layout leaves it out at the start of the line, so the page names
+        // the first word after it. Such a page still starts the block, and
+        // a slice must end there.
+        const QList<QPair<QByteArray, QByteArray>> leads{
+            { "<p>", "\n" },
+            { "<p>", "\n \t \n" },
+            { "<p>", "<span style='display:none'>7</span>\n" },
+            { "<p>", "\n<a id='a%1'></a>\n" },
+            { "<p dir='rtl'>", "\n" },
+            { "<li>", "\n" },
+        };
+        for (const auto &[tag, lead] : leads) {
+            QByteArray body = tag == "<li>" ? "<ol>" : "";
+            const QByteArray close = tag == "<li>" ? "</li>\n" : "</p>\n";
+            for (int i = 0; i < 100; ++i)
+                body += tag + QByteArray(lead).replace("%1", QByteArray::number(i)) + prose(i, 3)
+                        + close;
+            if (tag == "<li>")
+                body += "</ol>";
+            const auto files = styledBook("p, li { margin:0 }", body);
+            EngineDocument model(test::readerFonts());
+            open(model, files);
+            const int wholePages = model.pages();
+            model.setChapterSlices(2);
+            QString error;
+            require(model.showSpineItems(0, 0, &error), qPrintable(error));
+            require(model.continuesAfter() && model.pages() < wholePages / 2,
+                    "A paragraph with a leading space never ended a slice");
+            requireWholeBookPages(files, 2, "A slice after a leading space changed the pages");
+        }
+        // Where white space is kept, a leading line break is a line of its
+        // own. A page after that line does not start the block.
+        for (const QByteArray style : { "white-space:pre-wrap", "white-space:pre-line" }) {
+            QByteArray body;
+            for (int i = 0; i < 100; ++i)
+                body += "<p>\n" + prose(i, 3) + "</p>\n";
+            requireWholeBookPages(styledBook("p { margin:0; " + style + " }", body), 2,
+                                  "A slice cut after a kept line break");
+        }
+    }
+    const int slicePages = 6;
+    EngineDocument model(test::readerFonts());
+    open(model, test::engineBook(false, 3, 500));
+    QStringList whole;
+    QVector<int> wholeItems;
+    for (int page = 0; page < model.pages(); ++page) {
+        whole.append(model.pageStart(page));
+        wholeItems.append(model.spineItemOf(whole.last()));
+    }
+    const int longest = int(std::count(wholeItems.cbegin(), wholeItems.cend(), 1));
+    require(longest > 6 * slicePages, "The fixture needs a spine item of many slices");
+
+    model.setChapterSlices(slicePages);
+    QString error;
+    require(model.showSpineItems(0, 0, &error), qPrintable(error));
+    require(model.pages() <= 3 * slicePages, "The first slice has too many pages");
+    require(model.continuesAfter() && !model.continuesBefore(),
+            "The book continues after the first slice");
+
+    // Read forward. Positions must never go back, every layout stays small,
+    // and the whole text is passed.
+    require(model.go(0), "Cannot go to the first page");
+    QStringList forward{ model.pageStart(model.page()) };
+    int largest = model.pages();
+    while (model.turnInWindow(1)) {
+        forward.append(model.pageStart(model.page()));
+        largest = qMax(largest, model.pages());
+    }
+    require(largest <= 3 * slicePages, "A slice has too many pages");
+    require(forward.first() == whole.first(), "Reading must start at the start of the book");
+    require(forward.size() >= whole.size(), "Slices cannot need fewer pages than the whole book");
+    require(forward.size() <= whole.size() + whole.size() / slicePages + 6,
+            "Slices added more than one short page each");
+    require(model.spineItemOf(model.position()) == 2 && !model.continuesAfter(),
+            "Reading forward must end in the last spine item");
+
+    // The reader prepares the next slice after it shows a page. The pages
+    // must be the same with that step, whenever it runs.
+    require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+    QStringList prepared{ model.pageStart(model.page()) };
+    for (int turn = 0;; ++turn) {
+        if (turn % 3)
+            model.prepareAhead();
+        if (!model.turnInWindow(1))
+            break;
+        prepared.append(model.pageStart(model.page()));
+    }
+    require(prepared == forward, "Preparing the next slice ahead changed the pages");
+
+    // In the last slice of a spine item the reader also opens the next
+    // spine item ahead. The pages must be the same when it does so after
+    // every page.
+    require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+    QStringList ahead{ model.pageStart(model.page()) };
+    for (;;) {
+        model.prepareAhead();
+        if (!model.turnInWindow(1))
+            break;
+        ahead.append(model.pageStart(model.page()));
+    }
+    require(ahead == forward, "Opening the next spine item ahead changed the pages");
+
+    // The work ahead stops when other work waits. Stop it after every
+    // number of checks: the document on screen must stay intact, and the
+    // pages after it must be the same as without any work ahead.
+    int stopped = 0;
+    const auto fromEndOfFirst = [&](bool stops) {
+        require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+        while (model.spineItemOf(model.position()) == 0)
+            require(model.turnInWindow(1), "The first spine item has no end");
+        require(model.turnInWindow(-1) && model.spineItemOf(model.position()) == 0,
+                "Cannot go back to the end of the first spine item");
+        const auto lastPage = model.pageStart(model.page());
+        // Many stops early in the load: a stop there must not use up one
+        // of the few document slots of the engine each time.
+        for (int early = 0; stops && early < 60; ++early) {
+            int checks = 0;
+            model.prepareAhead([&] { return ++checks <= early % 12; });
+            ++stopped;
+            require(model.pageStart(model.page()) == lastPage,
+                    "Stopped work ahead changed the page on screen");
+        }
+        bool finished = false;
+        for (int limit = 1; stops && limit < 200000 && !finished; limit += 1 + limit / 3) {
+            int checks = 0;
+            bool asked = false;
+            model.prepareAhead([&] {
+                asked = asked || ++checks > limit;
+                return !asked;
+            });
+            asked ? ++stopped : finished = true;
+            require(model.pageStart(model.page()) == lastPage
+                            && model.spineItemOf(model.position()) == 0,
+                    "Stopped work ahead changed the page on screen");
+        }
+        require(!stops || finished, "The work ahead never finished");
+        QStringList pages{ lastPage };
+        while (model.turnInWindow(1))
+            pages.append(model.pageStart(model.page()));
+        return pages;
+    };
+    const auto withoutStops = fromEndOfFirst(false);
+    require(fromEndOfFirst(true) == withoutStops, "Stopped work ahead changed the pages after it");
+    require(stopped > 5, "The work ahead did not stop");
+    std::printf("work ahead: stopped %d times before it finished\n", stopped);
+
+    // The layout of the next slice ahead stops too, and the slice on screen
+    // comes back. Stop it after a different number of checks at every page:
+    // the page on screen stays, and all pages are the same as without stops.
+    require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+    QStringList stopping{ model.pageStart(model.page()) };
+    int sliceStops = 0;
+    for (int turn = 0;; ++turn) {
+        const auto shown = model.pageStart(model.page());
+        const int limit = (turn * 7) % 45;
+        int checks = 0;
+        bool asked = false;
+        model.prepareAhead([&] {
+            asked = asked || ++checks > limit;
+            return !asked;
+        });
+        sliceStops += asked;
+        require(model.pageStart(model.page()) == shown,
+                "Stopped work ahead changed the page on screen");
+        if (!model.turnInWindow(1))
+            break;
+        stopping.append(model.pageStart(model.page()));
+    }
+    require(stopping == forward, "Stopped layouts of the next slice changed the pages");
+    require(sliceStops > 20, "The work ahead was not stopped");
+    std::printf("work ahead: %d stops while reading the book\n", sliceStops);
+
+    // A spine item that was opened ahead has the settings of that moment.
+    // After a change of settings it must not be shown.
+    const auto afterFontChange = [&](bool prepare) {
+        require(model.applyAppearance(appearance::Patch(QJsonObject{ { "font_pixels", 28 } })),
+                "Cannot set the font size");
+        require(model.showSpineItems(0, 0, &error) && model.go(0), qPrintable(error));
+        while (model.spineItemOf(model.position()) == 0)
+            require(model.turnInWindow(1), "The first spine item has no end");
+        require(model.turnInWindow(-1) && model.spineItemOf(model.position()) == 0,
+                "Cannot go back to the end of the first spine item");
+        if (prepare)
+            model.prepareAhead();
+        require(model.applyAppearance(appearance::Patch(QJsonObject{ { "font_pixels", 36 } })),
+                "Cannot change the font size");
+        QStringList pages;
+        for (int turn = 0; turn < 8 && model.turnInWindow(1); ++turn)
+            pages.append(model.pageStart(model.page()));
+        return pages;
+    };
+    const auto plainPages = afterFontChange(false);
+    require(plainPages.size() == 8 && afterFontChange(true) == plainPages,
+            "A spine item opened ahead was shown with old settings");
+    require(model.applyAppearance(appearance::Patch(QJsonObject{ { "font_pixels", 28 } })),
+            "Cannot set the font size back");
+    require(model.showSpineItems(2, 2, &error), qPrintable(error));
+    while (model.turnInWindow(1)) { }
+
+    // Read backward to the first page. A spine item that is entered from
+    // its end has no recorded slices, so its pages can differ from the
+    // forward ones, but the whole text is passed again.
+    QStringList backward{ model.pageStart(model.page()) };
+    while (model.turnInWindow(-1)) {
+        backward.prepend(model.pageStart(model.page()));
+        require(model.pages() <= 3 * slicePages, "A slice has too many pages going backward");
+    }
+    require(backward.first() == whole.first(),
+            "Reading backward must end at the start of the book");
+    require(backward.size() >= whole.size()
+                    && backward.size() <= whole.size() + whole.size() / slicePages + 6,
+            "Reading backward passed too few or too many pages");
+
+    // Going back over slices that were just read shows the same pages.
+    require(model.go(0), "Cannot go to the first page");
+    QStringList there{ model.pageStart(model.page()) };
+    for (int turn = 0; turn < 4 * slicePages && model.turnInWindow(1); ++turn)
+        there.append(model.pageStart(model.page()));
+    QStringList back{ model.pageStart(model.page()) };
+    for (int turn = 1; turn < there.size() && model.turnInWindow(-1); ++turn)
+        back.prepend(model.pageStart(model.page()));
+    require(back == there, "Going back over slices that were just read gave other pages");
+
+    // A slice ends where a page starts a block, so the join adds no short
+    // page: the pages of the first spine item are those of the whole book.
+    QStringList first;
+    for (const auto &start : forward)
+        if (model.goTo(start) && model.spineItemOf(model.position()) == 0)
+            first.append(start);
+    QStringList wholeFirst;
+    for (int page = 0; page < whole.size(); ++page)
+        if (wholeItems[page] == 0)
+            wholeFirst.append(whole[page]);
+    std::printf("first spine item: %d pages whole, %d pages in slices\n", int(wholeFirst.size()),
+                int(first.size()));
+    require(first.size() <= wholeFirst.size() + 2, "The joins between slices added short pages");
+
+    // Every page start of the whole book is reachable and is on a page of
+    // its own slice.
+    for (int page = 0; page < whole.size(); page += 7) {
+        require(model.goTo(whole[page]), "A position in the book is not reachable");
+        require(model.spineItemOf(model.position()) == wholeItems[page],
+                "A jump landed in another spine item");
+        require(model.pages() <= 3 * slicePages, "A jump laid out more than a slice");
+        QString compareError;
+        require(model.comparePosition(model.pageStart(model.page()), &compareError) <= 0,
+                "The page of a position starts after the position");
+    }
+
+    {
+        QByteArray body;
+        const auto words = QByteArray("The evening air was clear and cool. ").repeated(8);
+        for (int section = 0; section < 120; ++section) {
+            body += "<h2>Section " + QByteArray::number(section)
+                    + "</h2>"
+                      "<table style='width:95%'><tr><td rowspan='2'>Side</td><td>"
+                    + words + "</td></tr><tr><td>Caption</td></tr></table>";
+        }
+        for (int columns : { 1, 2 })
+            requireWholeBookPages(styledBook({}, body), 25,
+                                  "A resumed slice repeated the heading's leading space",
+                                  { 900, 650 }, columns);
+    }
+
+    // A font change keeps the position and stays in slices.
+    const auto position = whole[whole.size() / 2];
+    require(model.goTo(position), "Cannot go to the middle of the book");
+    require(model.applyAppearance(appearance::Patch(QJsonObject{ { "font_pixels", 36 } })),
+            "Cannot change the font size in a slice");
+    require(model.position() == position && model.pages() <= 3 * slicePages,
+            "A font change in a slice lost the position or laid out too much");
+
+    // Publisher Fonts must find the embedded face even in later slices.
+    {
+        const auto readFont = [](const QString &path) {
+            QFile font(test::readerAssets().file(path));
+            require(font.open(QIODevice::ReadOnly), "Cannot read the embedded font fixture");
+            return font.readAll();
+        };
+        const auto bitter = readFont("fonts/ebook-supplemental/NV_Bitter-Regular.ttf");
+        const auto ancizar = readFont("fonts/ebook-core/NV_Ancizar_Serif-Regular.ttf");
+        const QByteArray fontRule = "@font-face{font-family:Letter;src:url(letter.ttf)}";
+        QByteArray body;
+        for (int part = 0; part < 6; ++part)
+            body += "<h2>Part " + QByteArray::number(part + 1) + "</h2><p class=\"first\">"
+                    + prose(part, 6) + "</p><p>" + prose(part + 9, 9) + "</p>";
+        requireWholeBookPages(
+                styledBook(
+                        fontRule
+                                + "p.first::first-letter{font-family:Letter;font-size:3em;line-height:0}",
+                        body, { { "letter.ttf", bitter } }),
+                3, "A book font of ::first-letter changed the pages of chapter mode", { 600, 800 },
+                1, { { "font_face", "" } });
+
+        // Only the drop cap uses the embedded font. With Amaron selected,
+        // it should look as if the book itself specified Amaron throughout.
+        const auto render = [&](const QString &face, const QByteArray &font,
+                                const QByteArray &rule) {
+            EngineDocument reader(test::readerFonts());
+            open(reader,
+                 styledBook(fontRule + rule, "<p>Across the valley the sun rose.</p>",
+                            { { "letter.ttf", font } }),
+                 { 600, 800 }, 1, { { "font_face", face }, { "beautifier_initials", false } });
+            require(reader.state()["font_face"].toString() == face, "Unexpected reading font");
+            const auto page = reader.image(0);
+            reader.setChapterSlices(3);
+            QString error;
+            require(reader.showSpineItems(0, 0, &error) && reader.go(0), qPrintable(error));
+            require(!page.isNull() && reader.image(0) == page, "Drop cap differs in chapter mode");
+            return page;
+        };
+        const QByteArray drop = "p::first-letter{initial-letter:3;margin-right:.4rem;";
+        const auto embedded = drop + "font-family:Letter}";
+        require(render("", bitter, embedded) != render("", ancizar, embedded),
+                "Publisher Fonts ignored the embedded drop cap");
+        const auto chosen = render("Amaron", bitter, embedded);
+        const auto amaron = "p{font-family:Amaron}" + drop + "font-family:Amaron}";
+        require(chosen == render("Amaron", ancizar, embedded)
+                        && chosen == render("", bitter, amaron),
+                "The drop cap ignored the selected reading font");
+        require(chosen != render("Amaron", bitter, {}), "The reading font removed the drop cap");
+    }
+    // A heading keeps with the next block, here a rule without text. When a
+    // slice starts at the paragraph after the rule, the rule is laid out with
+    // the heading before the slice, as in the whole spine item. Without it,
+    // the first page of the slice started lower and repeated a line.
+    {
+        QByteArray body;
+        for (int part = 0; part < 40; ++part)
+            body += "<p>" + prose(part, 2 + part % 4) + "</p><h2>Heading</h2><hr/>";
+        requireWholeBookPages(styledBook("h2{page-break-after:avoid}", body), 1,
+                              "A rule after a heading changed the first page of a slice",
+                              { 600, 495 });
+    }
+    // A spine item that opens with padding taller than the space left
+    // before its heading gets a page of only that padding. Laid out alone,
+    // it has the pages it has in the whole book: with that page, as CSS
+    // keeps it, and without it under the book normalization rule.
+    int padded = 0;
+    for (const bool skip : { false, true }) {
+        const auto files = test::publisherPackage(
+                "en", "Blank start",
+                { { "one.xhtml", test::publisherHtml("<p>First chapter text.</p>") },
+                  { "two.xhtml",
+                    test::publisherHtml("<div style='padding-top:270px'></div>"
+                                        "<h1 style='page-break-before:avoid'>Title</h1>"
+                                        "<p>After the title.</p>") } },
+                "<itemref idref='one.xhtml'/><itemref idref='two.xhtml'/>");
+        const QJsonObject rule{ { "normalize_blank_pages", skip } };
+        EngineDocument whole(test::readerFonts()), chapter(test::readerFonts());
+        open(whole, files, { 600, 300 }, 1, rule);
+        open(chapter, files, { 600, 300 }, 1, rule);
+        chapter.setChapterSlices(25);
+        QString error;
+        require(chapter.showSpineItems(1, 1, &error) && chapter.go(0), qPrintable(error));
+        QStringList expected;
+        for (int page = 0; page < whole.pages(); ++page) {
+            require(whole.go(page), "Cannot go to a page of the whole book");
+            if (whole.spineItemOf(whole.position()) == 1)
+                expected.append(pageRecord(whole));
+        }
+        QStringList actual;
+        for (int page = 0; page < chapter.pages(); ++page) {
+            require(chapter.go(page), "Cannot go to a page of the chapter");
+            actual.append(pageRecord(chapter));
+        }
+        require(actual == expected,
+                "Padding at the start of a spine item laid out alone changed its pages");
+        if (!skip)
+            padded = actual.size();
+        require(!skip || actual.size() < padded,
+                "The normalization rule kept the pages of only padding");
+    }
+    // The last text of a table is in its last cell, but the first cell of
+    // the row wraps lower. A slice must not start at the paragraph after the
+    // table on a page that shows the end of that cell.
+    {
+        QByteArray body;
+        for (int part = 0; part < 40; ++part)
+            body += "<p>" + prose(part, 2 + part % 4) + "</p><table><tr><td>" + prose(part + 1, 1)
+                    + "</td><td>Cell</td></tr></table>";
+        requireWholeBookPages(styledBook({}, body), 1,
+                              "A slice started on a page with the end of a table row",
+                              { 600, 200 });
+    }
+    // A heading avoids a page break after it. At these sizes the layout of
+    // a slice ends a few characters into a heading of three lines. The
+    // whole spine item moves its last two lines to the next page with the
+    // paragraph after it. Without that paragraph, the slice moved the whole
+    // heading, and the page before it lost the heading's first line.
+    {
+        QByteArray body;
+        for (int part = 0; part < 40; ++part)
+            body += "<p>" + prose(part, 2 + part % 4)
+                    + "</p><h2>A practical catalogue of the troublemakers in the ledger</h2>";
+        for (const QSize viewport : { QSize(600, 300), QSize(600, 310), QSize(500, 340) })
+            requireWholeBookPages(styledBook({}, body), 1,
+                                  "A slice that ends in a heading changed the page before it",
+                                  viewport);
+    }
+    // A block without text before the first block of a slice, here a rule
+    // drawn by ::before, belongs to the slice before. A slice must not
+    // start on a page that shows it.
+    {
+        QByteArray body;
+        for (int entry = 0; entry < 40; ++entry) {
+            body += "<blockquote class=\"entry\">";
+            for (int paragraph = 0; paragraph < 1 + entry % 3; ++paragraph)
+                body += "<p>" + prose(entry * 3 + paragraph, 3 + (entry + paragraph) % 5) + "</p>";
+            body += "</blockquote>";
+        }
+        requireWholeBookPages(
+                styledBook("blockquote{margin:0}p{margin:0;text-indent:1em}"
+                           ".entry+.entry::before{border-top:1px solid;content:\"\";display:block;"
+                           "height:0;margin:1.5em auto;width:25%}",
+                           body),
+                2, "A rule before a slice changed the pages of chapter mode");
+    }
+    // A table adds its lines to the pages without the flow: the page break
+    // after it depends on the block before the table. A slice that starts
+    // after a table must get the same break.
+    {
+        QByteArray body;
+        for (int scene = 0; scene < 8; ++scene) {
+            body += "<section><h3>Scene " + QByteArray::number(scene + 1)
+                    + "</h3><p class=\"direction\">" + prose(scene, 2) + "</p><table>";
+            for (int row = 0; row < 6 + scene % 4; ++row)
+                body += "<tr><td>SPEAKER</td><td><p>" + prose(scene * 10 + row, 2 + row % 3)
+                        + "</p></td></tr>";
+            body += "</table></section>";
+        }
+        requireWholeBookPages(
+                styledBook("section{margin-top:2em}h3{margin-top:3em;page-break-after:avoid}"
+                           "p{margin:0}p.direction{margin:1em auto;width:75%}"
+                           "table{border-collapse:collapse;margin:1em auto;width:100%}"
+                           "td{padding:.5em;vertical-align:top}",
+                           body),
+                2, "A slice after a table changed the pages of chapter mode");
+    }
+    // A page can start a little below the top of the last line of the
+    // paragraph before. Its start then names the next paragraph, but the
+    // page shows that line: a slice must not start there.
+    {
+        QByteArray body;
+        for (int paragraph = 0; paragraph < 120; ++paragraph)
+            body += "<p>" + prose(paragraph, 1 + paragraph % 6) + "</p>";
+        requireWholeBookPages(
+                styledBook("p{display:block;text-indent:0.2em;padding:0.1em;margin:0}", body), 2,
+                "A line above the page start changed the pages of chapter mode");
+    }
+    // The DOM position counts every character in the body, including text
+    // rendered in a separate float flow and text hidden by publisher CSS.
+    for (const auto &style : { QByteArray(".aside{float:left;width:5em;border:1px solid}"),
+                               QByteArray(".aside{display:none}") }) {
+        QByteArray body;
+        for (int group = 0; group < 8; ++group) {
+            body += "<div><h2>Group " + QByteArray::number(group) + "</h2><p class='aside'>"
+                    + prose(group, 4) + "</p>";
+            for (int i = 0; i < 6; ++i)
+                body += "<p>" + prose(group + i, 5) + "</p>";
+            body += "</div>";
+        }
+        requireWholeBookPages(styledBook(style, body), 2,
+                              "Float and hidden text must preserve chapter slice offsets");
+    }
+    // A floating drop cap can start above the first regular line of text.
+    {
+        QByteArray body;
+        const QByteArray sentence =
+                "The reader returns to the same passage after a change of type and page width. ";
+        for (int group = 0; group < 10; ++group) {
+            body += "<section><h2>Entry " + QByteArray::number(group) + "</h2>";
+            for (int i = 0; i < 6; ++i)
+                body += "<p>Section " + QByteArray::number(i) + ". " + sentence.repeated(2 + i % 5)
+                        + "</p>";
+            body += "</section>";
+        }
+        requireWholeBookPages(styledBook("p:first-letter{float:left;font-size:2em}", body), 4,
+                              "A floating drop cap at the page start changed the next slice");
+    }
+    // A last spine item without content adds no page to the whole book. As
+    // the last unit of chapter mode it must not add one, nor show the pages
+    // before it again.
+    requireWholeBookPages(styledBook("p{margin:0}", "<p>" + prose(1, 30) + "</p>",
+                                     { { "empty.xhtml", test::publisherHtml({}) } },
+                                     "<itemref idref=\"empty.xhtml\"/>"),
+                          2, "An empty last spine item changed the pages of chapter mode");
+    // A hidden navigation document with white space around it gives, alone,
+    // a window with one page without height. As the last unit it adds no
+    // page either.
+    {
+        auto files =
+                styledBook("p{margin:0}", "<p>" + prose(2, 30) + "</p>",
+                           { { "nav.xhtml",
+                               test::publisherHtml(
+                                       "\n<nav epub:type=\"toc\" hidden=\"\"><ol>"
+                                       "<li><a href=\"text.xhtml\">Text</a></li></ol></nav>\n") } },
+                           "<itemref idref=\"nav.xhtml\"/>");
+        files["book.opf"].replace("href=\"nav.xhtml\"", "href=\"nav.xhtml\" properties=\"nav\"");
+        requireWholeBookPages(files, 2, "A hidden last spine item added a page in chapter mode");
+    }
+    // A contents entry can point to an id in a spine item that chapter mode
+    // has not loaded. The entry and the entries below it must stay in the
+    // list, and a jump to it must find the place of the whole book.
+    {
+        const auto chapter = [](const QByteArray &id, int seed) {
+            return test::publisherHtml("<p>" + prose(seed, 20) + "</p><h1 id=\"" + id + "\">" + id
+                                       + "</h1><p>" + prose(seed + 1, 20) + "</p>");
+        };
+        auto files = styledBook(
+                "p{margin:0}", "<p>" + prose(3, 30) + "</p>",
+                { { "two.xhtml", chapter("two", 4) },
+                  { "three.xhtml", chapter("three", 6) },
+                  { "nav.xhtml",
+                    test::publisherHtml("<nav epub:type=\"toc\"><ol>"
+                                        "<li><a href=\"text.xhtml\">Text</a></li>"
+                                        "<li><a href=\"two.xhtml#two\">Two</a><ol>"
+                                        "<li><a href=\"three.xhtml#three\">Three</a></li>"
+                                        "</ol></li></ol></nav>") } },
+                "<itemref idref=\"two.xhtml\"/><itemref idref=\"three.xhtml\"/>");
+        files["book.opf"].replace("href=\"nav.xhtml\"", "href=\"nav.xhtml\" properties=\"nav\"");
+        EngineDocument model(test::readerFonts());
+        open(model, files);
+        const auto whole = model.chapters();
+        require(whole.size() == 3 && whole[2].depth == 1,
+                "The fixture needs a nested contents list");
+        model.setChapterSlices(2);
+        QString error;
+        require(model.showSpineItems(0, 0, &error), qPrintable(error));
+        const auto listed = model.chapters();
+        require(listed.size() == whole.size(), "Chapter mode lost contents entries");
+        for (int i = 0; i < whole.size(); ++i)
+            require(listed[i].title == whole[i].title && listed[i].depth == whole[i].depth
+                            && !listed[i].position.isEmpty(),
+                    "Chapter mode changed a contents entry");
+        // The id is in the middle of its spine item: the jump must land on
+        // the page of the id, as in the whole book, not on the first page.
+        require(listed[2].position != whole[2].position,
+                "The fixture needs an entry without its text");
+        require(model.goToChapter(2, listed[2].position),
+                "Cannot go to a contents entry of chapter mode");
+        require(model.chapters()[2].position == whole[2].position,
+                "A loaded contents entry must point to its id");
+        const auto landed = model.pageStart(model.page());
+        EngineDocument reference(test::readerFonts());
+        open(reference, files);
+        require(reference.goTo(whole[2].position)
+                        && reference.pageStart(reference.page()) == landed,
+                "A contents entry of chapter mode must open the page of its id");
+        require(model.goTo(listed[2].position) && model.pageStart(model.page()) != landed,
+                "The fixture needs an id after the first page of its spine item");
+    }
+
+    std::printf(
+            "PASS: slices of %d pages; %d pages whole, %d pages in slices, largest layout %d pages\n",
+            slicePages, int(whole.size()), int(forward.size()), largest);
+#else
+    std::printf("SKIP: stock CREngine lays out a whole spine item\n");
+#endif
+    return 0;
+}

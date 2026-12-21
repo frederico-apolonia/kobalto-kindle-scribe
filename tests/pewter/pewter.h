@@ -27,10 +27,13 @@ struct Options
     bool sleepShowCover = true, sleepFullScreen = false, sleepInfo = true;
     bool sleeping = false; // N3PowerWorkflowManager::sleeping
     bool tolino = false; // Device::isTolino
+    bool claraColour = false, claraBW = false;
     bool beginFails = false; // DatabaseAdapter::beginTransaction refuses
     bool updateFails = false; // VolumeManager::updateFields refuses
     bool commitFails = false; // DatabaseAdapter::endTransaction(commit) rolls back
+    bool syncing = false; // SyncManagerBase::isSyncing
     bool syncEligible = true; // BookmarkSyncManagerBase::syncReadingState
+    QVariantMap powerBook; // Latest volume in the power manager's library cache.
     QVariantMap cachedVolume; // getById returns this stale row until refreshCache
     bool refreshClearsCache = true;
 };
@@ -39,6 +42,7 @@ struct Options
 // the call log. Call it on the main thread after the application exists.
 void start(const QString &directory);
 Options &options();
+void deliverBookmark(const QVariantMap &row);
 
 const QList<Call> &calls();
 QList<QByteArray> callNames();

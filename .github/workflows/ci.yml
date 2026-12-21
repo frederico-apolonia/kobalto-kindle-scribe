@@ -56,7 +56,7 @@ jobs:
       - id: select
         uses: actions/github-script@v8
         with:
-          script: await require('./platforms/ci/superseded.cjs').run({github, context, core})
+          script: await require('./tools/ci/superseded.cjs').run({github, context, core})
 
   validation:
     needs: superseded
@@ -70,11 +70,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: version
-        run: echo "version=$(bash platforms/ci/version.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -e
+          version=$(bash tools/ci/version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Check release helpers
         run: |
-          node platforms/ci/superseded.test.cjs
-          bash platforms/ci/test.sh
+          node tools/ci/superseded.test.cjs
+          node tools/ci/native-shards.test.cjs
+          bash tools/ci/test.sh
 
   native-build:
     needs: validation
@@ -83,30 +87,45 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Cache compiled dependencies
         uses: actions/cache@v5
         with:
           path: build/dependency-cache
-          key: deps-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ hashFiles('platforms/sdk-image.sh', 'dependencies/**', 'platforms/**/*.cmake', 'platforms/**/CMakeLists.txt', 'platforms/**/CMakePresets.json') }}
-          restore-keys: deps-v1-${{ runner.os }}-${{ runner.arch }}-linux-
+          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-linux-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/dependencies.cmake', 'src/model/CMakeLists.txt', 'src/support/CMakeLists.txt', 'src/settings/CMakeLists.txt', 'cmake/targets/desktop.cmake', 'cmake/sdk-image.sh', 'dependencies/**/*', 'cmake/shared-inputs.cmake', 'tools/ci/native-tests.sh') }}
       - name: Cache native compilation
         uses: actions/cache@v5
         with:
           path: build/ccache
-          key: objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platforms/sdk-image.sh') }}-${{ github.sha }}
-          restore-keys: objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platforms/sdk-image.sh') }}-
+          key: objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/sdk-image.sh') }}-${{ github.sha }}
+          restore-keys: objects-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/sdk-image.sh') }}-
       - name: Build native tests
         env:
+          KOBALT_TEST_SHARDS: ${{ inputs.native_shards || '2' }}
           KOBALT_COMPILER_CACHE: '1'
           KOBALT_BENCHMARK_LINKERS: ${{ inputs.benchmark_linkers && '1' || '0' }}
           KOBALT_NATIVE_LINKER: ${{ inputs.native_linker || 'lld' }}
           KOBALT_NATIVE_AUTOGEN_DEPENDS: ${{ inputs.native_autogen_depends || 'ON' }}
-        run: bash platforms/ci/native-tests.sh build
+        run: bash tools/ci/native-tests.sh build
+      - uses: actions/cache/restore@v5
+        if: inputs.native_shards != '1'
+        with:
+          path: build/costs-1.txt
+          key: costs-v1-1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: costs-v1-1-
+      - uses: actions/cache/restore@v5
+        if: inputs.native_shards != '1'
+        with:
+          path: build/costs-2.txt
+          key: costs-v1-2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: costs-v1-2-
+      - name: Balance test shards from previous CTest timings
+        if: inputs.native_shards != '1'
+        run: node tools/ci/native-shards.cjs
       - name: Pack test executables and CTest configuration
-        run: |
-          tar --exclude=CMakeFiles --exclude=.ninja_deps --exclude=.ninja_log \
-            -I 'zstd -T0 -3' -cf build/native-tests.tar.zst -C build desktop-linux
+        shell: bash
+        run: bash tools/ci/pack-native.sh | zstd -T0 -3 -o build/native-tests.tar.zst
       - uses: actions/upload-artifact@v7
         with:
           name: native-test-runtime
@@ -140,62 +159,197 @@ jobs:
         run: tar -I zstd -xf build/native-tests.tar.zst -C build
       - name: Run native tests (all variants on tags)
         env:
+          KOBALT_USE_SHARD_PLAN: '1'
           KOBALT_TEST_SHARD: ${{ matrix.shard }}
           KOBALT_TEST_SHARDS: ${{ inputs.native_shards || '2' }}
-        run: bash platforms/ci/native-tests.sh test
+        run: bash tools/ci/native-tests.sh test
+      - name: Collect successful shard timings
+        if: inputs.native_shards != '1'
+        run: cp build/desktop-linux/Testing/Temporary/CTestCostData.txt build/costs-${{ matrix.shard }}.txt
+      - uses: actions/cache/save@v5
+        if: inputs.native_shards != '1'
+        with:
+          path: build/costs-${{ matrix.shard }}.txt
+          key: costs-v1-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   build-kobo:
-    needs: [validation, native-tests]
+    needs: validation
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         target: [qt5, qt6]
-    steps:
+    steps: &reader-steps
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Cache compiled dependencies
         uses: actions/cache@v5
         with:
           path: build/dependency-cache
-          key: deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('platforms/sdk-image.sh', 'dependencies/**', 'platforms/**/*.cmake', 'platforms/**/CMakeLists.txt', 'platforms/**/CMakePresets.json') }}
-          restore-keys: deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-
-      - name: Run the adapter tests, then build and verify package
+          key: >-
+            deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{
+              hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/dependencies.cmake',
+                'src/model/CMakeLists.txt', 'src/support/CMakeLists.txt', 'src/settings/CMakeLists.txt',
+                'cmake/sdk-image.sh', 'dependencies/**/*', 'cmake/shared-inputs.cmake',
+                'cmake/build-container.sh', 'tools/ci/build.sh') }}-${{
+              startsWith(matrix.target, 'qt') &&
+                hashFiles('cmake/targets/kobo.cmake', 'cmake/kobo/build.sh', 'cmake/kobo/sources.cmake',
+                  'platforms/kobo/CMakeLists.txt', format('platforms/kobo/toolchains/{0}.cmake', matrix.target),
+                  'tools/ci/diagnostics.sh') ||
+              startsWith(matrix.target, 'kindle') &&
+                hashFiles('cmake/targets/kindle.cmake', 'cmake/reader_device.cmake',
+                  'cmake/kindle/build*.sh', 'cmake/kindle/target.sh') ||
+                hashFiles('cmake/targets/pocketbook.cmake', 'cmake/reader_device.cmake',
+                  'cmake/pocketbook/build*.sh') }}
+      - uses: ./.github/actions/compiler-cache
+        with:
+          target: ${{ matrix.target }}
+      - name: Build and verify Kobo package or compiled runtime
         env:
           TARGET: ${{ matrix.target }}
+          KOBALT_UPDATE_API_URL: ${{ vars.KOBALT_UPDATE_API_URL }}
           KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-        run: bash platforms/ci/build.sh "$TARGET"
+        run: |
+          case "$TARGET" in
+            qt*) bash tools/ci/build.sh "$TARGET" ;;
+            *) bash tools/ci/build.sh "$TARGET" --runtime ;;
+          esac
+          CCACHE_DIR="$PWD/build/compiler-cache" build/ci-bin/ccache --show-stats
       - uses: actions/upload-artifact@v7
+        if: startsWith(matrix.target, 'qt')
         with:
           name: kobalt-${{ matrix.target }}
           path: build/release/*
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: ${{ !startsWith(matrix.target, 'qt') }}
+        with:
+          name: runtime-${{ matrix.target }}
+          path: build/${{ matrix.target }}.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  build-kindle:
+    needs: validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [kindle, kindle-softfp]
+    steps: *reader-steps
+
+  build-pocketbook:
+    needs: validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [pocketbook, pocketbook-armhf]
+    steps: *reader-steps
+
+  package-kindle:
+    needs: [validation, build-kindle]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: kindle
+    steps: &universal-steps
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: runtime-${{ env.TARGET }}*
+          merge-multiple: true
+          path: build
+      - name: Assemble and verify both runtimes
+        env:
+          KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
+        run: bash tools/ci/build.sh "$TARGET" --assemble
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kobalt-${{ env.TARGET }}
+          path: build/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  package-pocketbook:
+    needs: [validation, build-pocketbook]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: pocketbook
+    steps: *universal-steps
 
   build-android:
-    needs: [validation, native-tests]
+    needs: validation
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.unsigned.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Cache compiled dependencies
         uses: actions/cache@v5
         with:
           path: build/dependency-cache
-          key: deps-v1-${{ runner.os }}-${{ runner.arch }}-android-${{ hashFiles('platforms/sdk-image.sh', 'dependencies/**', 'platforms/**/*.cmake', 'platforms/**/CMakeLists.txt', 'platforms/**/CMakePresets.json') }}
-          restore-keys: deps-v1-${{ runner.os }}-${{ runner.arch }}-android-
+          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-android-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/dependencies.cmake', 'src/model/CMakeLists.txt', 'src/support/CMakeLists.txt', 'src/settings/CMakeLists.txt', 'cmake/targets/android.cmake', 'cmake/sdk-image.sh', 'dependencies/**/*', 'cmake/shared-inputs.cmake', 'tools/ci/build.sh', 'cmake/android/build.sh') }}
       - name: Cache Gradle packages
         uses: actions/cache@v5
         with:
           path: |
             build/gradle/caches
             build/gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('platforms/sdk-image.sh', 'platforms/android/CMakeLists.txt', 'platforms/android/**/*.gradle*', 'platforms/android/**/gradle.properties*') }}
+          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/targets/android.cmake', 'cmake/sdk-image.sh', 'src/hosts/android/**/*.gradle*', 'src/hosts/android/**/gradle.properties*') }}
           restore-keys: gradle-v1-${{ runner.os }}-${{ runner.arch }}-
+      - uses: ./.github/actions/compiler-cache
+        with:
+          target: android
+      - name: Build unsigned release APK and run unit tests
+        id: unsigned
+        env:
+          KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
+          KOBALT_ANDROID_UPDATE_API_URL: ${{ vars.KOBALT_ANDROID_UPDATE_API_URL }}
+        run: |
+          bash tools/ci/build.sh android --unsigned
+          CCACHE_DIR="$PWD/build/compiler-cache" build/ci-bin/ccache --show-stats
+          echo "digest=$(sha256sum build/unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-android
+          path: build/unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  sign-android:
+    needs: [validation, native-tests, build-android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-android
+          path: build
+      - name: Verify the tested APK before signing
+        env:
+          DIGEST: ${{ needs.build-android.outputs.digest }}
+        run: echo "$DIGEST  build/unsigned.apk" | sha256sum -c -
       - name: Decode release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -203,16 +357,15 @@ jobs:
           test -n "$KEYSTORE_BASE64" || { echo 'Missing ANDROID_KEYSTORE_BASE64'; exit 1; }
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/kobalt-release.keystore"
-      - name: Build, sign and verify release APK
+      - name: Sign and verify release APK
         env:
           KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-          KOBALT_ANDROID_VERSION_CODE: ${{ github.run_number }}
           KOBALT_ANDROID_KEYSTORE: ${{ runner.temp }}/kobalt-release.keystore
           KOBALT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KOBALT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KOBALT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           KOBALT_ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
-        run: bash platforms/ci/build.sh android
+        run: bash tools/ci/build.sh android --assemble
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/kobalt-release.keystore"
@@ -225,11 +378,13 @@ jobs:
 
   archive-source:
     needs: validation
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Cache verified source downloads
         uses: actions/cache@v5
@@ -240,11 +395,11 @@ jobs:
       - name: Assemble verified source bundle
         env:
           KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-        run: bash platforms/ci/source-archive.sh
+        run: bash tools/ci/source-archive.sh
       - name: Verify extracted source configuration offline
         run: |
-          docker pull "$(sh platforms/sdk-image.sh qt6)"
-          bash platforms/ci/check-source-archive.sh
+          docker pull "$(sh cmake/sdk-image.sh qt6)"
+          bash tools/ci/check-source-archive.sh
       - uses: actions/upload-artifact@v7
         with:
           name: kobalt-source
@@ -253,7 +408,7 @@ jobs:
           compression-level: 0
 
   release-draft:
-    needs: [validation, build-kobo, build-android, archive-source]
+    needs: [validation, native-tests, build-kobo, package-kindle, package-pocketbook, sign-android, archive-source]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     permissions:
@@ -272,4 +427,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-        run: bash platforms/ci/draft-release.sh
+        run: bash tools/ci/draft-release.sh

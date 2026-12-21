@@ -1,31 +1,18 @@
 #pragma once
-#include "kosync_lookup.h"
+#include "kosync_position.h"
+#include "kosync_progress.h"
 #include "kosync_schedule.h"
-#include <QJsonObject>
+#include "kosync_transport.h"
 #include <QDateTime>
-#include <QElapsedTimer>
-#include <QTimer>
-#include <QNetworkAccessManager>
-#include <QPointer>
-#include <QUrl>
 #include <functional>
 
-class QIODevice;
-class QNetworkReply;
-
 namespace kobalt::kosync {
-// KOReader hashes 1 KiB samples at exponentially spaced offsets, not the whole archive.
-QByteArray documentDigest(QIODevice &file);
-QByteArray filenameDigest(const QString &path);
 QUrl serverUrl(const QString &text);
-bool validLogin(const QString &server, const QString &username, const QString &password);
+QString loginError(const QString &server, const QString &username, const QString &password);
 // Pauses automatic syncs for the whole process, so a performance run never
 // reaches the network. The saved setting and manual syncs are unchanged.
 void pauseAutomatic(bool paused);
 bool automaticPaused();
-// GUI thread only. Includes DNS, retries, transfers and recent completions.
-// Native idle handling must not remove a connection that KOSync is using.
-bool networkInUse(int idleMilliseconds);
 // For the scenario player: clients created afterwards use this account
 // instead of the saved one and never write it. An empty object restores the
 // saved account. Call on the GUI thread.
@@ -34,59 +21,6 @@ void overrideAccount(const QJsonObject &account);
 // shorten it with `interval_ms`, so a check does not wait 30 seconds for each
 // sync; a saved account always uses its schedule.
 int readingIntervalMilliseconds(const Schedule &schedule);
-
-struct Progress
-{
-    QString position, device, deviceId;
-    double percentage = 0;
-    qint64 timestamp = 0;
-    bool found = false;
-};
-
-bool parseProgress(const QJsonObject &object, Progress *progress);
-
-// What KOReader's opt-in "Send document metadata" adds to an upload. The
-// official server ignores it; other servers can show the book with it.
-struct Metadata
-{
-    QString filename, title, authors;
-};
-
-// A failed fetch never reaches this reconciler. A remote choice must be
-// acknowledged before any local position can be uploaded.
-class Reconciler
-{
-public:
-    enum class Action { Current, Upload, Choose };
-    Action observe(const Progress &remote, const QString &position, const QString &deviceId);
-
-    bool pending() const { return pending_.found; }
-
-    bool needsSync(const QString &position) const
-    {
-        return !position.isEmpty() && position != uploaded_;
-    }
-
-    Progress candidate() const { return pending_; }
-
-    void keepLocal()
-    {
-        pending_ = {};
-        uploaded_.clear();
-    }
-
-    void acceptRemote(const QString &position)
-    {
-        pending_ = {};
-        uploaded_ = position;
-    }
-
-    void uploaded(const QString &position) { uploaded_ = position; }
-
-private:
-    Progress observed_, pending_;
-    QString uploaded_;
-};
 
 // One reader owns one client. Requests are bounded, cancellable and never redirect credentials.
 class Client : public QObject
@@ -98,16 +32,17 @@ public:
 
     bool signedIn() const { return !key_.isEmpty(); }
 
-    bool busy() const
-    {
-        return !reply_.isNull() || retryTimer_.isActive() || (lookup_ && lookup_->busy());
-    }
+    bool busy() const { return transport_.busy(); }
 
-    bool automatic() const { return automatic_; }
+    Mode mode() const { return mode_; }
+
+    bool automatic() const { return mode_ == Mode::Automatic; }
 
     QString server() const { return server_.toString(); }
 
     QString username() const { return username_; }
+
+    QString serverSystemLabel() const;
 
     QString deviceId() const { return deviceId_; }
 
@@ -132,8 +67,11 @@ public:
     QString storageError() const { return storageError_; }
 
     using Done = std::function<void(QString error)>;
-    void login(const QString &server, const QString &username, const QString &password, Done done);
-    bool setAutomatic(bool enabled);
+    using ServerDetected = std::function<void(const QString &label)>;
+    void login(const QString &server, const QString &username, const QString &password, Done done,
+               ServerDetected detected = {});
+    void detectSavedServer(ServerDetected detected);
+    bool setMode(Mode mode);
 
     Schedule schedule() const { return schedule_; }
 
@@ -144,7 +82,7 @@ public:
     bool setManualExplanation(bool enabled);
     bool logout();
 
-    QDateTime lastSync() const { return lastSync_; }
+    QDateTime lastSync() const;
 
     bool recordSyncSuccess();
     // Sleep and closing checkpoint the informational timestamp without
@@ -154,6 +92,11 @@ public:
     // for a sync that ends while the reader sleeps. The time stays unconfirmed
     // until the next persistSyncTime(), which then only reads the file.
     void queueSyncTime();
+    // Account writes share one writer across readers. USB export must wait
+    // for a running write, but can abandon a pending timestamp or label.
+    static bool accountWritesPending();
+    static bool releaseAccountWrites();
+    QJsonObject deferredAccount() const;
     void cancel();
     void pull(const QByteArray &document, std::function<void(Progress, QString)> done,
               bool retryTransient = true);
@@ -161,41 +104,26 @@ public:
               Done done);
 
 private:
-    using Response = std::function<void(int, QJsonObject, QString)>;
-    void observeNetworkState();
+    void queueServerSystem();
+    void loginAt(const QUrl &server, const QString &system, const QString &username,
+                 const QString &password, Done done);
     std::function<bool()> syncTimeWrite() const;
-    void request(const QByteArray &method, const QString &path, const QUrl &server,
-                 const QString &username, const QByteArray &key, const QJsonObject &body,
-                 Response done, bool retryTransient = true);
-    void requestAttempt(const QByteArray &method, const QString &path, const QUrl &server,
-                        const QString &username, const QByteArray &key, const QJsonObject &body,
-                        Response done, int attempt, int lookupAttempt = 0);
-    void sendRequest(const QByteArray &method, const QString &path, const QUrl &server,
-                     const QString &username, const QByteArray &key, const QJsonObject &body,
-                     Response done, int attempt);
-    bool retryRequest(const QByteArray &method, const QString &path, const QUrl &server,
-                      const QString &username, const QByteArray &key, const QJsonObject &body,
-                      Response done, int attempt);
-    QTimer retryTimer_;
-    QElapsedTimer requestElapsed_;
-    bool save(const QUrl &server, const QString &username, const QByteArray &key, bool automatic,
+    bool save(const QUrl &server, const QString &username, const QByteArray &key, Mode mode,
               const QDateTime &lastSync, const QString &deviceName, bool filenameMatching,
-              bool sendMetadata, bool manualExplanation, const Schedule &schedule);
-    QString accountPath_, username_, deviceId_, storageError_;
+              bool sendMetadata, bool manualExplanation, const Schedule &schedule,
+              const QString &system);
+    QString accountPath_, username_, deviceId_, storageError_, serverSystem_;
     QString deviceName_, defaultDeviceName_ = QStringLiteral("Kobalt");
     QUrl server_;
     QDateTime lastSync_;
     bool syncTimeDirty_ = false;
     QByteArray key_;
-    bool automatic_ = true, writable_ = true;
+    Mode mode_ = Mode::Automatic;
+    bool writable_ = true;
     bool filenameMatching_ = false;
     bool sendMetadata_ = false;
     bool manualExplanation_ = true;
     Schedule schedule_;
-    QNetworkAccessManager ownedNetwork_;
-    QNetworkAccessManager *network_;
-    QPointer<QNetworkReply> reply_;
-    HostLookup ownedLookup_;
-    HostLookup *lookup_;
+    detail::Transport transport_;
 };
 } // namespace kobalt::kosync

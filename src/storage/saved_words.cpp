@@ -4,6 +4,7 @@
 #include "support/qt_compat.h"
 #include <QRegularExpression>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QTextDocumentFragment>
 #include <QVariant>
@@ -11,32 +12,33 @@
 
 namespace kobalt {
 namespace {
-QString bounded(QString text, int limit)
-{
-    text.truncate(limit);
-    if (!text.isEmpty() && text.at(text.size() - 1).isHighSurrogate())
-        text.chop(1);
-    return text;
-}
+using storage::boundedText;
+using storage::profileBytes;
 
-QByteArray utf8(const QString &text)
-{
-    return text.isEmpty() ? QByteArray("") : text.toUtf8();
-}
-
-// The columns are selected as BLOBs, as in reading sessions, so embedded NUL
-// characters survive Qt's SQLite TEXT conversion.
-QString text(const QVariant &value)
-{
-    const auto bytes = value.toByteArray();
-    return QString::fromUtf8(bytes.constData(), bytes.size());
-}
-
+// The columns are selected as BLOBs, so embedded NUL characters and a leading
+// U+FEFF survive.
 constexpr const char *columns =
         "CAST(book AS BLOB),CAST(word AS BLOB),CAST(identity AS BLOB),CAST(fingerprint AS BLOB),"
         "CAST(source_key AS BLOB),CAST(title AS BLOB),CAST(author AS BLOB),CAST(chapter AS BLOB),"
         "CAST(context AS BLOB),CAST(position AS BLOB),CAST(dictionary AS BLOB),CAST(definition AS BLOB),"
-        "created,looked_up,lookups";
+        "created,looked_up,lookups,CAST(word_key AS BLOB)";
+constexpr const char *listColumns =
+        "CAST(book AS BLOB),CAST(word_key AS BLOB),CAST(word AS BLOB),CAST(title AS BLOB),"
+        "CAST(chapter AS BLOB),CAST(position AS BLOB),created,looked_up";
+
+SavedWord listRow(const QSqlQuery &query)
+{
+    SavedWord word;
+    word.book = storage::profileText(query.value(0));
+    word.storedKey = storage::profileText(query.value(1));
+    word.word = storage::profileText(query.value(2));
+    word.title = storage::profileText(query.value(3));
+    word.chapter = storage::profileText(query.value(4));
+    word.position = storage::profileText(query.value(5));
+    word.created = query.value(6).toLongLong();
+    word.lookedUp = query.value(7).toLongLong();
+    return word;
+}
 
 SavedWord row(const QSqlQuery &query)
 {
@@ -45,10 +47,11 @@ SavedWord row(const QSqlQuery &query)
                           &word.sourceKey, &word.title,    &word.author,     &word.chapter,
                           &word.context,   &word.position, &word.dictionary, &word.definition };
     for (int i = 0; i < 12; ++i)
-        *fields[i] = text(query.value(i));
+        *fields[i] = storage::profileText(query.value(i));
     word.created = query.value(12).toLongLong();
     word.lookedUp = query.value(13).toLongLong();
     word.lookups = query.value(14).toInt();
+    word.storedKey = storage::profileText(query.value(15));
     return word;
 }
 } // namespace
@@ -137,12 +140,12 @@ void SavedWords::record(SavedWord word, std::function<void(bool)> finished)
             finished(false);
         return;
     }
-    word.word = bounded(word.word.simplified(), 256);
+    word.word = boundedText(word.word.simplified(), 256);
     for (auto *field : { &word.identity, &word.fingerprint, &word.sourceKey, &word.title,
                          &word.author, &word.chapter, &word.position, &word.dictionary })
-        *field = bounded(*field, maxText);
-    word.context = bounded(word.context.simplified(), maxContext);
-    word.definition = bounded(word.definition, maxDefinition);
+        *field = boundedText(*field, maxText);
+    word.context = boundedText(word.context.simplified(), maxContext);
+    word.definition = boundedText(word.definition, maxDefinition);
     word.created = qMax<qint64>(0, word.created);
     word.lookedUp = qMax(word.created, word.lookedUp);
     enqueue(
@@ -160,12 +163,12 @@ void SavedWords::record(SavedWord word, std::function<void(bool)> finished)
                 const bool defined = !word.definition.isEmpty();
                 update.addBindValue(word.lookedUp);
                 update.addBindValue(defined);
-                update.addBindValue(utf8(word.dictionary));
+                update.addBindValue(profileBytes(word.dictionary));
                 update.addBindValue(defined);
-                update.addBindValue(utf8(word.definition));
+                update.addBindValue(profileBytes(word.definition));
                 for (const auto &value : { word.identity, word.fingerprint, word.sourceKey,
                                            word.title, word.author, word.book, key })
-                    update.addBindValue(utf8(value));
+                    update.addBindValue(profileBytes(value));
                 if (!update.exec())
                     return false;
                 if (update.numRowsAffected() == 1)
@@ -181,7 +184,7 @@ void SavedWords::record(SavedWord word, std::function<void(bool)> finished)
                      { word.book, key, word.word, word.identity, word.fingerprint, word.sourceKey,
                        word.title, word.author, word.chapter, word.context, word.position,
                        word.dictionary, word.definition })
-                    insert.addBindValue(utf8(value));
+                    insert.addBindValue(profileBytes(value));
                 insert.addBindValue(word.created);
                 insert.addBindValue(word.lookedUp);
                 return insert.exec();
@@ -197,13 +200,19 @@ void SavedWords::record(SavedWord word, std::function<void(bool)> finished)
 void SavedWords::remove(const QString &book, const QString &word,
                         std::function<void(bool)> finished)
 {
+    removeKey(book, SavedWord::key(word), std::move(finished));
+}
+
+void SavedWords::removeKey(const QString &book, const QString &key,
+                           std::function<void(bool)> finished)
+{
     enqueue(
-            [book, key = SavedWord::key(word)](QSqlDatabase &db) {
+            [book, key](QSqlDatabase &db) {
                 QSqlQuery query(db);
                 query.prepare(
                         "DELETE FROM saved_words WHERE book=CAST(? AS TEXT) AND word_key=CAST(? AS TEXT)");
-                query.addBindValue(utf8(book));
-                query.addBindValue(utf8(key));
+                query.addBindValue(profileBytes(book));
+                query.addBindValue(profileBytes(key));
                 return query.exec();
             },
             [this, finished](bool ok) {
@@ -220,8 +229,8 @@ void SavedWords::relocate(const QString &book, const QString &sourceKey, const Q
     if (book.isEmpty())
         return;
     enqueue(
-            [book, sourceKey = bounded(sourceKey, maxText), title = bounded(title, maxText),
-             author = bounded(author, maxText)](QSqlDatabase &db) {
+            [book, sourceKey = boundedText(sourceKey, maxText), title = boundedText(title, maxText),
+             author = boundedText(author, maxText)](QSqlDatabase &db) {
                 QSqlQuery query(db);
                 query.prepare(
                         "UPDATE saved_words SET source_key=CAST(? AS TEXT),title=CAST(? AS TEXT),"
@@ -229,28 +238,68 @@ void SavedWords::relocate(const QString &book, const QString &sourceKey, const Q
                         "title<>CAST(? AS TEXT) OR author<>CAST(? AS TEXT))");
                 for (const auto &value :
                      { sourceKey, title, author, book, sourceKey, title, author })
-                    query.addBindValue(utf8(value));
+                    query.addBindValue(profileBytes(value));
                 return query.exec();
             },
             {});
 }
 
-void SavedWords::load(const QString &book, Loaded loaded)
+void SavedWords::load(const QString &book, Loaded loaded, Fields fields,
+                      const QString &sourceFolder)
 {
     auto result = std::make_shared<QVector<SavedWord>>();
     enqueue(
-            [book, result](QSqlDatabase &db) {
+            [book, result, fields, sourceFolder](QSqlDatabase &db) {
                 QSqlQuery query(db);
                 query.setForwardOnly(true);
-                query.prepare(
-                        QString("SELECT %1 FROM saved_words %2 ORDER BY looked_up DESC,word_key")
-                                .arg(columns, book.isEmpty() ? "" : "WHERE book=CAST(? AS TEXT)"));
+                QString sql = QString("SELECT %1 FROM saved_words")
+                                      .arg(fields == Fields::List ? listColumns : columns);
                 if (!book.isEmpty())
-                    query.addBindValue(utf8(book));
+                    sql += " WHERE book=CAST(? AS TEXT)";
+                if (!sourceFolder.isEmpty()) {
+                    // Match a literal path prefix without loading paths into every list row.
+                    sql += book.isEmpty() ? " WHERE " : " AND ";
+                    sql += "substr(CAST(source_key AS BLOB),1,?)=?";
+                }
+                query.prepare(sql + " ORDER BY looked_up DESC,word_key");
+                if (!book.isEmpty())
+                    query.addBindValue(profileBytes(book));
+                if (!sourceFolder.isEmpty()) {
+                    const auto prefix = profileBytes(sourceFolder + '/');
+                    query.addBindValue(int(prefix.size()));
+                    query.addBindValue(prefix);
+                }
                 if (!query.exec())
                     return false;
                 while (query.next())
-                    result->append(row(query));
+                    result->append(fields == Fields::List ? listRow(query) : row(query));
+                return !query.lastError().isValid();
+            },
+            [loaded, result](bool ok) { loaded(ok, ok ? *result : QVector<SavedWord>()); });
+}
+
+void SavedWords::loadDetails(QVector<SavedWord> words, Loaded loaded)
+{
+    auto result = std::make_shared<QVector<SavedWord>>(std::move(words));
+    enqueue(
+            [result](QSqlDatabase &db) {
+                QSqlQuery query(db);
+                query.setForwardOnly(true);
+                if (!query.prepare(
+                            QString("SELECT %1 FROM saved_words WHERE book=CAST(? AS TEXT) AND "
+                                    "word_key=CAST(? AS TEXT)")
+                                    .arg(columns)))
+                    return false;
+                for (auto &word : *result) {
+                    query.bindValue(0, profileBytes(word.book));
+                    query.bindValue(1, profileBytes(word.storedKey));
+                    if (!query.exec())
+                        return false;
+                    word = query.next() ? row(query) : SavedWord{};
+                    if (query.lastError().isValid())
+                        return false;
+                    query.finish();
+                }
                 return true;
             },
             [loaded, result](bool ok) { loaded(ok, ok ? *result : QVector<SavedWord>()); });
@@ -265,8 +314,8 @@ void SavedWords::contains(const QString &book, const QString &word,
                 QSqlQuery query(db);
                 query.prepare(
                         "SELECT 1 FROM saved_words WHERE book=CAST(? AS TEXT) AND word_key=CAST(? AS TEXT)");
-                query.addBindValue(utf8(book));
-                query.addBindValue(utf8(key));
+                query.addBindValue(profileBytes(book));
+                query.addBindValue(profileBytes(key));
                 if (!query.exec())
                     return false;
                 *found = query.next();

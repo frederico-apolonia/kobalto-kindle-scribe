@@ -1,11 +1,23 @@
 {
+  "amaron": {
+    "url": "https://codeload.github.com/nicoverbruggen/amaron/tar.gz/refs/tags/v0.26",
+    "sha256": "8733b137e257bb343bd9648c695d7f23893e96c6ad6dabba59ae09bc7bdda789"
+  },
+  "amaron-fonts": {
+    "url": "https://github.com/nicoverbruggen/amaron/releases/download/v0.26/Amaron.zip",
+    "sha256": "d49348bef0a01f47e6665766e36c5761392849950595c138adc3b896cf9450fc"
+  },
   "ebook-fonts": {
-    "url": "https://codeload.github.com/nicoverbruggen/ebook-fonts/tar.gz/13834303660d071657b1aa885da02c2d075b5368",
-    "sha256": "57b448edd090cdef0dd33d03cc9fe3e04fc55653572ce81db255b29860e26fb0"
+    "url": "https://codeload.github.com/nicoverbruggen/ebook-fonts/tar.gz/7f9ef4d7ad838f9ffed775c6488a81106e8b339d",
+    "sha256": "36fd50813fdaa717487b01c4e59c26d1948170f574903d469a5c841ac96cdc06"
   },
   "libron": {
-    "url": "https://codeload.github.com/nicoverbruggen/libron/tar.gz/refs/tags/v0.32",
-    "sha256": "6f8f4f95271a7d4bf1ea8d6141c72a1ce9c53e84c9568cf4b73cbd3862e60afd"
+    "url": "https://codeload.github.com/nicoverbruggen/libron/tar.gz/refs/tags/v0.33",
+    "sha256": "d05bda18af4793496c12c1ec8d31bed19b89412ce5bb1e05fbb2ee13f54b5473"
+  },
+  "libron-fonts": {
+    "url": "https://github.com/nicoverbruggen/libron/releases/download/v0.33/Libron.zip",
+    "sha256": "ba1d39c9446804acf4ddca95fb6b0a1580b92bad65f3a06552429ed53f458ac4"
   },
   "qtbase-android": {
     "url": "https://codeload.github.com/qt/qtbase/tar.gz/138f955f0b5e50e4a6c2ee1e78a2279db52ae9e3",

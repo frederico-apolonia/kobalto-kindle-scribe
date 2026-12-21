@@ -1,15 +1,28 @@
-#include "ui/controls/text.h"
-#include "ui/controls/buttons.h"
+#include "ui/controls/panel.h"
+#include "appearance_panel.h"
+#include "appearance_controller.h"
+#include "dialogs/appearance_sheet.h"
+#include "text_preset_section.h"
+#include <QtMath>
+#include "app/reader/settings/controls/strip_size_control.h"
+#include "appearance_types.h"
+#include "ui/controls/labels/interface_label.h"
+#include "ui/controls/buttons/button.h"
+#include "ui/controls/buttons/step_button.h"
+#include "ui/controls/buttons/dropdown_button.h"
+#include "app/reader/settings/controls/font_button.h"
 #include "ui/controls/icons.h"
-#include "ui/controls/rows.h"
-#include "ui/controls/sliders.h"
+#include "ui/controls/rows/control_row.h"
+#include "ui/controls/rows/row_layout.h"
+#include "ui/controls/rows/segmented_row.h"
+#include "ui/controls/sliders/setting_slider.h"
 #include "ui/style/private_text.h"
 #include "ui/style/theme.h"
-#include "appearance_panel.h"
 #include "support/strings.h"
-#include "reading/appearance_settings.h"
-#include "reading/reading_density.h"
-#include "ui/style/styles.h"
+#include "support/percentage_text.h"
+#include "model/appearance.h"
+#include "support/reading_density.h"
+#include "ui/style/look.h"
 
 #include <QApplication>
 #include <QEvent>
@@ -19,11 +32,9 @@
 
 namespace kobalt::reader {
 namespace metrics = ui::metrics;
-namespace styles = ui::styles;
 using ui::buttonIcon;
 using ui::ControlIcon;
 using ui::FontButton;
-using ui::readerStyle;
 
 namespace {
 class ChoiceLabels : public QObject
@@ -65,275 +76,21 @@ private:
     QWidget *frame;
     QVector<QPushButton *> buttons;
 };
+
+// The preview uses the reader's width. The other rows keep the panel's side margins.
+class PagePreviewItem final : public QWidgetItem
+{
+public:
+    using QWidgetItem::QWidgetItem;
+
+    void setGeometry(const QRect &row) override
+    {
+        QWidgetItem::setGeometry(
+                QRect(0, row.y(), widget()->parentWidget()->width(), row.height()));
+    }
+};
+
 } // namespace
-
-StripSizeControl::StripSizeControl(QWidget *parent, bool footer) : ui::ControlRow(parent)
-{
-    const QString name = footer ? "rrFooterTextSize" : "rrHeaderTextSize";
-    const auto title = strings::get(footer ? "reader.footer" : "reader.header");
-    auto *line = controls();
-    auto *caption = this->caption();
-    auto *captionRows = new QVBoxLayout(caption);
-    captionRows->setContentsMargins(0, 0, metrics::control::captionRight, 0);
-    captionRows->setSpacing(0);
-    setMarkerBand(metrics::control::sliderLabelHeight);
-    auto *labels = new QVBoxLayout;
-    labels->setSpacing(ui::px(2));
-    auto *heading = new QHBoxLayout;
-    heading->setContentsMargins(0, 0, 0, 0);
-    heading->setSpacing(ui::px(6));
-    auto *titleLabel = new ui::InterfaceLabel(title, caption);
-    readerStyle(titleLabel, styles::font(metrics::text::secondary));
-    heading->addWidget(titleLabel, 1);
-    labels->addLayout(heading);
-    valueLabel = new ui::InterfaceLabel(caption);
-    valueLabel->setObjectName(name + "Value");
-    readerStyle(valueLabel,
-                styles::font(metrics::control::captionValueText)
-                        + "color:palette(placeholder-text);");
-    labels->addWidget(valueLabel);
-    captionRows->addLayout(labels);
-    captionRows->setAlignment(labels, Qt::AlignVCenter);
-    // Above the controls, the size sits beside the title, as slider values do,
-    // so the caption takes one line.
-    stackedChanged = [captionRows, labels, heading, value = valueLabel](bool stacked) {
-        auto margins = captionRows->contentsMargins();
-        margins.setRight(stacked ? 0 : int(metrics::control::captionRight));
-        captionRows->setContentsMargins(margins);
-        if (stacked) {
-            labels->removeWidget(value);
-            heading->addWidget(value, 0, Qt::AlignRight | Qt::AlignVCenter);
-        } else {
-            heading->removeWidget(value);
-            labels->addWidget(value);
-        }
-    };
-    stackedChanged(property("caption_stacked").toBool());
-    auto *less = new ui::StepButton(ControlIcon::Minus, this);
-    auto *more = new ui::StepButton(ControlIcon::Plus, this);
-    less->setObjectName(name + "Less");
-    more->setObjectName(name + "More");
-    less->setAccessibleName(strings::get("controls.decrease").arg(title.toLower()));
-    more->setAccessibleName(strings::get("controls.increase").arg(title.toLower()));
-    slider = new ui::SettingSlider(this, headerfooter::offSize, headerfooter::maximumSize);
-    slider->setObjectName(name);
-    slider->setAccessibleName(title);
-    slider->setMarkers({ headerfooter::offSize, headerfooter::smallSize, headerfooter::mediumSize,
-                         headerfooter::largeSize, headerfooter::maximumSize },
-                       ui::SettingSlider::MarkerMode::Checkpoints);
-    slider->setMarkerLabels({ strings::get("common.off"), strings::get("common.size_small_short"),
-                              strings::get("common.size_medium_short"),
-                              strings::get("common.size_large_short"),
-                              strings::get("common.size_extra_large_short") });
-    const auto step = [line](QWidget *button) {
-        auto *column = new QVBoxLayout;
-        column->setContentsMargins(0, 0, 0, 0);
-        column->setSpacing(0);
-        column->addSpacing(metrics::control::sliderLabelHeight);
-        column->addWidget(button, 0, Qt::AlignVCenter);
-        line->addLayout(column);
-    };
-    step(less);
-    line->addWidget(slider, 1);
-    step(more);
-    connect(less, &QPushButton::clicked, slider, [this] { slider->nudge(-1); });
-    connect(more, &QPushButton::clicked, slider, [this] { slider->nudge(1); });
-    connect(slider, &QSlider::valueChanged, this, [this](int value) { showValue(value); });
-    setSize(headerfooter::smallSize, true);
-}
-
-void StripSizeControl::showValue(int value)
-{
-    QString text = strings::get("common.off");
-    if (value != headerfooter::offSize) {
-        text = strings::get("reader.text_size_value")
-                       .arg(QString::number(value * 72.0 / 300.0, 'f', 1));
-    }
-    valueLabel->setText(text);
-    slider->setAccessibleDescription(text);
-}
-
-void StripSizeControl::setSize(int pixels, bool shown)
-{
-    if (slider->interacting())
-        return;
-    slider->setValue(shown ? pixels : headerfooter::offSize);
-    showValue(slider->value());
-}
-
-AppearanceSheet::AppearanceSheet(QWidget *parent) : ui::Panel(parent, Qt::BottomEdge)
-{
-    setObjectName("rrMenu");
-    setFrameStyle(QFrame::Box);
-    auto *rows = new QVBoxLayout(this);
-    rows->setContentsMargins(metrics::panel::margins);
-    rows->setSpacing(metrics::panel::gap);
-    rows->setSizeConstraint(QLayout::SetNoConstraint);
-    // Rows that do not fit are shown a page at a time inside the clip.
-    clip = new QWidget(this);
-    clip->setObjectName("rrAppearanceClip");
-    clip->hide();
-    rows->addWidget(clip, 1);
-    pages = new QStackedWidget(this);
-    pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    // QStackedLayout otherwise keeps the largest hidden page's minimum size.
-    pages->layout()->setSizeConstraint(QLayout::SetNoConstraint);
-    rows->addWidget(pages, 1);
-    for (int index = int(AppearancePage::Typography); index <= int(AppearancePage::Layout);
-         ++index) {
-        auto *page = new QWidget;
-        auto *controls = new QVBoxLayout(page);
-        controls->setContentsMargins(metrics::panel::rowsMargins);
-        pages->addWidget(page);
-    }
-    pager = new ui::PagerBar(this, "rrAppearance");
-    pager->setFixedHeight(metrics::chrome::actionHeight);
-    pager->hide();
-    rows->addWidget(pager);
-    connect(pager->previous, &QPushButton::clicked, this,
-            [this] { showRows(pager->turnTarget(-1)); });
-    connect(pager->next, &QPushButton::clicked, this, [this] { showRows(pager->turnTarget(1)); });
-    message = new ui::InterfaceLabel(this);
-    message->setObjectName("rrPreviewLabel");
-    message->setAlignment(Qt::AlignCenter);
-    message->setWordWrap(true);
-    rows->addWidget(message);
-    message->hide();
-}
-
-AppearanceLayout AppearanceSheet::controls() const
-{
-    const auto rows = [this](int page) {
-        return static_cast<QVBoxLayout *>(pages->widget(page)->layout());
-    };
-    return { pages->widget(int(AppearancePage::Typography)),
-             pages->widget(int(AppearancePage::Layout)),
-             nullptr,
-             rows(int(AppearancePage::Typography)),
-             rows(int(AppearancePage::Layout)),
-             nullptr };
-}
-
-void AppearanceSheet::setTopSection(QWidget *section)
-{
-    topSection = section;
-}
-
-int AppearanceSheet::fitHeight(int width, int availableHeight)
-{
-    ensurePolished();
-    int sectionHeight = 0;
-    if (topSection) {
-        // Phones in landscape have no room for presets. E-readers keep them
-        // in either orientation and page the controls when needed.
-        const auto *screen = window();
-        bool shown = pages->currentIndex() == int(AppearancePage::Typography)
-                && !isShortHeight(screen->height(), ui::density());
-        if (shown && screen->height() >= screen->width()) {
-            const auto base = metrics::panel::margins;
-            auto *rows = pages->currentWidget()->layout();
-            const int inner = qMax(1, width - base.left() - base.right());
-            const int content = qMax(rows->minimumSize().height(),
-                                     rows->hasHeightForWidth() ? rows->totalHeightForWidth(inner)
-                                                               : rows->sizeHint().height());
-            const int note = message->isHidden()
-                    ? 0
-                    : qMax(0, message->heightForWidth(inner)) + layout()->spacing();
-            shown = content + base.top() + base.bottom() + note + int(metrics::list::headerHeight)
-                    <= availableHeight;
-        }
-        topSection->setVisible(shown);
-        if (shown)
-            sectionHeight = topSection->sizeHint().height();
-        QMargins margins = metrics::panel::margins;
-        margins.setTop(margins.top() + sectionHeight);
-        layout()->setContentsMargins(margins);
-    }
-    const auto margins = layout()->contentsMargins();
-    const int innerWidth = qMax(1, width - margins.left() - margins.right());
-    auto *rows = pages->currentWidget()->layout();
-    auto measure = [rows](int width) {
-        return qMax(rows->minimumSize().height(),
-                    rows->hasHeightForWidth() ? rows->totalHeightForWidth(width)
-                                              : rows->sizeHint().height());
-    };
-    const int messageHeight =
-            message->isHidden() ? 0 : qMax(0, message->heightForWidth(innerWidth));
-    const int extra = margins.top() + margins.bottom()
-            + (message->isHidden() ? 0 : messageHeight + layout()->spacing());
-    const int contentHeight = measure(innerWidth);
-    const bool overflow = contentHeight + extra > availableHeight;
-    // Keep the ordinary hierarchy when everything fits, so a row that
-    // updates its layout hint does not repaint rows on another page.
-    if (overflow != (pages->parentWidget() == clip)) {
-        QPointer<QWidget> focused = QApplication::focusWidget();
-        auto *sheetRows = static_cast<QVBoxLayout *>(layout());
-        if (overflow) {
-            sheetRows->removeWidget(pages);
-            pages->setParent(clip);
-        } else {
-            pages->clearMask();
-            pages->setParent(this);
-            sheetRows->insertWidget(0, pages, 1);
-        }
-        pages->show();
-        clip->setVisible(overflow);
-        pager->setVisible(overflow);
-        if (focused && !focused->isVisible())
-            pages->setFocus(Qt::OtherFocusReason);
-    }
-    if (pages->currentIndex() != pagedIndex) {
-        pagedIndex = pages->currentIndex();
-        rowPage = 0;
-    }
-    rowPages.clear();
-    if (overflow) {
-        // Lay out at the natural height, then split on complete row
-        // boundaries. Squeezing the rows would overlap their controls.
-        const int room = qMax(1,
-                              availableHeight - extra - int(metrics::chrome::actionHeight)
-                                      - layout()->spacing());
-        pages->setGeometry(0, 0, innerWidth, contentHeight);
-        pages->currentWidget()->setGeometry(0, 0, innerWidth, contentHeight);
-        rows->setGeometry(QRect(0, 0, innerWidth, contentHeight));
-        int start = 0;
-        for (int index = 0; index < rows->count(); ++index) {
-            auto *item = rows->itemAt(index);
-            if (item->isEmpty() || !item->widget())
-                continue;
-            const auto bounds = item->geometry();
-            if (bounds.bottom() + 1 - start > room && bounds.top() > start) {
-                rowPages.append({ start, bounds.top() });
-                start = bounds.top();
-            }
-        }
-        rowPages.append({ start, contentHeight });
-    }
-    const int height = overflow ? qMax(1, availableHeight) : contentHeight + extra;
-    resize(width, height);
-    if (topSection && sectionHeight) {
-        topSection->setGeometry(0, metrics::chrome::heavyRule, width, sectionHeight);
-        topSection->raise();
-    }
-    layout()->activate();
-    if (overflow)
-        showRows(rowPage);
-    return height;
-}
-
-void AppearanceSheet::showRows(int page)
-{
-    if (rowPages.isEmpty())
-        return;
-    rowPage = qBound(0, page, int(rowPages.size()) - 1);
-    const auto range = rowPages[rowPage];
-    // Only this page's rows show and take touches; the next page's first
-    // row must not peek out below them.
-    pages->move(0, -range.first);
-    pages->setMask(QRegion(0, range.first, pages->width(), range.second - range.first));
-    pager->setPage(rowPage, rowPages.size());
-    pager->setBlankArea({});
-}
 
 AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
                                  const AppearancePanelInputs &inputs)
@@ -341,61 +98,57 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
     auto *typography = layout.typography, *pageLayout = layout.pageLayout;
     auto *typeRows = layout.typeRows, *pageRows = layout.pageRows;
     fontButton = new FontButton(typography);
-    fontButton->setObjectName("rrFont");
+    fontButton->setObjectName("appearanceFont");
     // The font picker is a screen of its own, like Header and footer.
     fontButton->setForward(true);
-    readerStyle(fontButton,
-                QString("min-height:%1px;max-height:%1px;")
-                        .arg(metrics::choices::fontButtonHeight - 2 * metrics::control::padding));
+    ui::setTreeLook(fontButton,
+                    ui::Look().fixedHeight(metrics::choices::fontButtonHeight
+                                           - 2 * metrics::control::padding));
     typeRows->addWidget(fontButton);
     typeRows->addSpacing(metrics::control::fontPickerGap);
     // Text size counts half points and margins count 300 ppi pixels, so both
     // look the same on every screen; the engine gets device pixels.
-    sizeSlider = kobalt::ui::sliderRow(typography, typeRows, "rrTextSize", "rrTextSizeValue",
-                                       strings::get("reader.text_size"), "rrSmaller", "rrLarger",
-                                       kobalt::minimumHalfPoints, kobalt::maximumHalfPoints, 1, {});
+    sizeSlider = kobalt::ui::sliderRow(typography, typeRows, "textSize", "textSizeValue",
+                                       strings::get("reader.text_size"), "appearanceSmaller",
+                                       "appearanceLarger", kobalt::minimumHalfPoints,
+                                       kobalt::maximumHalfPoints, 1, {});
     QObject::connect(sizeSlider, &QSlider::valueChanged, sizeSlider,
                      [slider = sizeSlider](int halfPoints) {
                          slider->setSingleStep(halfPoints < 64 ? 1 : 2);
                      });
     sizeSlider->setMarkers({ 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64, 80, 96 },
                            ui::SettingSlider::MarkerMode::Stops);
-    opticalSizeSlider = ui::sliderRow(typography, typeRows, "rrOpticalSize", "rrOpticalSizeValue",
-                                      strings::get("reader.optical_size"), "rrOpticalSizeLess",
-                                      "rrOpticalSizeMore", 6, 72, 1, {});
+    opticalSizeSlider = ui::sliderRow(typography, typeRows, "opticalSize", "opticalSizeValue",
+                                      strings::get("reader.optical_size"), "opticalSizeLess",
+                                      "opticalSizeMore", 6, 72, 1, {});
     ui::controlRowOf(opticalSizeSlider)->hide();
-    weightSlider = kobalt::ui::sliderRow(typography, typeRows, "rrFontWeight", "rrFontWeightValue",
-                                         strings::get("reader.font_thickness"), "rrLighter",
-                                         "rrHeavier", 0, 12, 1, {}, "+");
+    weightSlider = kobalt::ui::sliderRow(typography, typeRows, "fontWeight", "fontWeightValue",
+                                         strings::get("reader.font_thickness"), "appearanceLighter",
+                                         "appearanceHeavier", 0, 12, 1, {}, "+");
     weightSlider->setMarkers({ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 },
                              ui::SettingSlider::MarkerMode::Stops);
     variableWeightSlider =
-            ui::sliderRow(typography, typeRows, "rrVariableFontWeight", "rrVariableFontWeightValue",
-                          strings::get("reader.font_weight"), "rrVariableLighter",
-                          "rrVariableHeavier", 300, 650, 10, {});
+            ui::sliderRow(typography, typeRows, "variableFontWeight", "variableFontWeightValue",
+                          strings::get("reader.font_weight"), "variableLighter", "variableHeavier",
+                          300, 650, 10, {});
     ui::controlRowOf(variableWeightSlider)->hide();
     spacingSlider =
-            kobalt::ui::sliderRow(typography, typeRows, "rrLineSpacing", "rrLineSpacingValue",
-                                  strings::get("reader.line_spacing"), "rrTighter", "rrLooser", 100,
-                                  maximumLineSpacing, 1, {}, {}, "%");
+            kobalt::ui::sliderRow(typography, typeRows, "lineSpacing", "lineSpacingValue",
+                                  strings::get("reader.line_spacing"), "appearanceTighter",
+                                  "appearanceLooser", 100, maximumLineSpacing, 1, {}, {}, "%");
     spacingSlider->setMarkers({ 100, 110, 120, 130, 140, 150, 175, 200, 250, 300 },
                               ui::SettingSlider::MarkerMode::Stops);
-    marginSlider = kobalt::ui::sliderRow(pageLayout, pageRows, "rrMargins", "rrMarginsValue",
-                                         strings::get("reader.margins"), "rrNarrower", "rrWider", 0,
-                                         120, 3, {});
+    marginSlider = kobalt::ui::sliderRow(pageLayout, pageRows, "appearanceMargins", "marginsValue",
+                                         strings::get("reader.margins"), "appearanceNarrower",
+                                         "appearanceWider", 0, 0, marginStep, {});
+    marginSlider->setDragStep(marginDragStep);
     verticalMarginSlider =
-            kobalt::ui::sliderRow(pageLayout, pageRows, "rrVerticalMargins",
-                                  "rrVerticalMarginsValue", strings::get("reader.vertical_margins"),
-                                  "rrVerticalMarginsLess", "rrVerticalMarginsMore", 0, 120, 3, {});
-    // A drag snaps to these presets. The plus and minus buttons keep steps of 3.
-    QVector<int> marginMarks;
-    for (int value = 0; value <= 120; value += 12) {
-        marginMarks.append(value);
-    }
-    marginSlider->setMarkers(marginMarks, ui::SettingSlider::MarkerMode::Stops);
-    verticalMarginSlider->setMarkers(marginMarks, ui::SettingSlider::MarkerMode::Stops);
+            kobalt::ui::sliderRow(pageLayout, pageRows, "verticalMargins", "verticalMarginsValue",
+                                  strings::get("reader.vertical_margins"), "verticalMarginsLess",
+                                  "verticalMarginsMore", 0, 0, marginStep, {});
+    verticalMarginSlider->setDragStep(marginDragStep);
     typeRows->addSpacing(metrics::control::sectionGap);
-    kobalt::ui::SegmentedRow alignment(typography, typeRows, "rrAlignment",
+    kobalt::ui::SegmentedRow alignment(typography, typeRows, "appearanceAlignment",
                                        strings::get("reader.alignment"));
     auto alignmentButton = [&](const char *name, const char *value, const QString &label,
                                ControlIcon icon) {
@@ -413,26 +166,28 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
         }
         alignmentButtons.append(button);
     };
-    alignmentButton("rrAlignLeft", "left", strings::get("reader.align_left"),
-                    ControlIcon::AlignLeft);
-    alignmentButton("rrAlignJustify", "justify", strings::get("reader.justify"),
+    alignmentButton("alignLeft", "left", strings::get("reader.align_left"), ControlIcon::AlignLeft);
+    alignmentButton("alignJustify", "justify", strings::get("reader.justify"),
                     ControlIcon::AlignJustify);
-    alignmentButton("rrAlignPublisher", "publisher", strings::get("reader.auto_alignment"),
+    alignmentButton("alignPublisher", "publisher", strings::get("reader.auto_alignment"),
                     ControlIcon::Layout);
-    kobalt::ui::SegmentedRow hyphenation(typography, typeRows, "rrHyphenation",
+    kobalt::ui::SegmentedRow hyphenation(typography, typeRows, "appearanceHyphenation",
                                          strings::get("reader.hyphenation"));
     for (const auto *mode : { "off", "on", "auto" }) {
         const QString value = QString::fromLatin1(mode);
         const auto label = value == "off" ? strings::get("common.off")
                 : value == "on"           ? strings::get("common.on")
                                           : strings::get("common.auto");
-        auto *button = hyphenation.add("rrHyphenation_" + value, label);
+        auto *button = hyphenation.add("appearanceHyphenation_" + value, label);
         button->setProperty("hyphenation", value);
         button->setCheckable(true);
         hyphenButtons.append(button);
     }
+    // QSS heights exclude padding, as for the font button.
+    const int rowHeight = metrics::control::segmentHeight
+            + 2 * int(metrics::control::segmentVerticalPadding) + 2 * int(metrics::control::border);
     if (!inputs.systemRotation) {
-        kobalt::ui::SegmentedRow rotation(pageLayout, pageRows, "rrRotation",
+        kobalt::ui::SegmentedRow rotation(pageLayout, pageRows, "rotation",
                                           strings::get("reader.rotation"));
         const QStringList rotationNames = { strings::get("reader.portrait"),
                                             strings::get("reader.landscape"),
@@ -442,8 +197,33 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             button->setProperty("full_label", button->text());
             button->setProperty("compact_label", QString());
+            button->setProperty("rotation_mode", true);
+            auto look = ui::looks::segment(button->property("segment_first").toBool());
+            look.checkedDisabled.fill = ui::Tone::Pressed;
+            ui::setLook(button, look);
             static_cast<ui::Button *>(button)->setIconLabelGap(ui::px(20));
         };
+        const QSize labelIconSize(metrics::control::chapterIconSize,
+                                  metrics::control::chapterIconSize);
+        const int lockWidth = rowHeight + ui::px(16);
+        if (inputs.automaticRotationAvailable) {
+            auto *lock = new ui::Button({}, pageLayout);
+            lockRotationOption = lock;
+            lock->setObjectName("lockRotation");
+            lock->setCheckable(true);
+            lock->setFocusPolicy(Qt::NoFocus);
+            lock->setProperty("segment_first", true);
+            ui::setLook(lock, ui::looks::segment(true));
+            const auto label = strings::get("reader.lock_current_rotation");
+            lock->setAccessibleName(label);
+            lock->setToolTip(label);
+            buttonIcon(lock, ControlIcon::LockOpen);
+            lock->setIconSize(labelIconSize + QSize(ui::px(6), ui::px(6)));
+            lock->setIconLabelGap(ui::px(20));
+            lock->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            lock->setFixedWidth(lockWidth);
+            rotation.prepend(lock);
+        }
         const bool sideButtons = inputs.sideButtons;
         for (int index = 0; index < (inputs.automaticRotationAvailable ? 2 : rotationNames.size());
              ++index) {
@@ -452,7 +232,7 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
                     ? 4 - index
                     : index;
             const int value = 1 << target;
-            auto *button = rotation.add(QString("rrOrientation%1").arg(value));
+            auto *button = rotation.add(QString("orientation%1").arg(value));
             button->setProperty("orientation", value);
             const auto label = inputs.automaticRotationAvailable
                     ? strings::get(index == 0 ? "reader.lock_portrait" : "reader.lock_landscape")
@@ -469,15 +249,13 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
                       ui::IconRendition::OriginalAsset, sideButtons });
             button->setIconSize(
                     inputs.automaticRotationAvailable
-                            ? QSize(metrics::control::chapterIconSize,
-                                    metrics::control::chapterIconSize)
+                            ? labelIconSize
                             : QSize(metrics::control::iconSize, metrics::control::iconSize));
         }
-        autoRotateOption = rotation.add("rrAutoRotate", strings::get("reader.both"));
+        autoRotateOption = rotation.add("autoRotate", strings::get("reader.both"));
         if (inputs.automaticRotationAvailable) {
             buttonIcon(autoRotateOption, ControlIcon::RotationBoth);
-            autoRotateOption->setIconSize(
-                    QSize(metrics::control::chapterIconSize, metrics::control::chapterIconSize));
+            autoRotateOption->setIconSize(labelIconSize);
             inlineIconLabel(autoRotateOption);
             auto buttons = rotationButtons;
             buttons.append(autoRotateOption);
@@ -490,17 +268,13 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
     // row whose button names the preset in force and opens the presets.
     auto *chromeRow = ui::labeledRow(pageLayout, pageRows, strings::get("header_footer.title"));
     headerFooterRow = new ui::DropdownButton(pageLayout);
-    headerFooterRow->setObjectName("rrHeaderFooter");
+    headerFooterRow->setObjectName("headerFooter");
     headerFooterRow->setFocusPolicy(Qt::NoFocus);
-    headerFooterRow->setForward(true);
-    // As tall as the segmented rows above it, with their label size. QSS
-    // heights exclude the reader style's padding, as for the font button.
-    const int rowHeight = metrics::control::segmentHeight
-            + 2 * int(metrics::control::segmentVerticalPadding) + 2 * int(metrics::control::border);
-    readerStyle(headerFooterRow,
-                QString("min-height:%1px;max-height:%1px;")
-                                .arg(rowHeight - 2 * metrics::control::padding)
-                        + styles::font(metrics::text::secondary));
+    headerFooterRow->setForward(true, ControlIcon::EditHighlight);
+    // As tall as the segmented rows above it, with their label size.
+    ui::setTreeLook(headerFooterRow,
+                    ui::looks::font(metrics::text::secondary)
+                            .fixedHeight(rowHeight - 2 * metrics::control::padding));
     chromeRow->addWidget(headerFooterRow, 1);
 
     // The rest lives in the Header and footer sheet, which supplies these
@@ -523,38 +297,485 @@ AppearancePanel::AppearancePanel(const AppearanceLayout &layout,
     // The presets are a choice of their own; keep them apart from the slots.
     customRows->addSpacing(metrics::spacing::section);
     slotMap = new SlotMap(custom, true);
-    customRows->addWidget(slotMap);
+    customRows->addItem(new PagePreviewItem(slotMap));
+    customRows->setStretch(customRows->count() - 1, 1);
     slotHint = new ui::InterfaceLabel(strings::get("header_footer.custom_hint"), custom);
-    slotHint->setObjectName("rrHeaderFooterHint");
+    slotHint->setObjectName("headerFooterHint");
     slotHint->setWordWrap(true);
-    // The same secondary text as the sliders' current values, so it follows the theme.
-    readerStyle(slotHint,
-                styles::font(metrics::control::captionValueText)
-                        + "font-style:italic;color:palette(placeholder-text);");
+    slotHint->setSecondaryInk(true);
+    ui::setTreeLook(slotHint,
+                    ui::looks::font(metrics::control::captionValueText).slanted().captionInk());
     customRows->addWidget(slotHint);
-    customRows->addSpacing(metrics::spacing::row);
-    auto switchRow = [custom, customRows](const char *name, const QString &label,
-                                          QVector<QPushButton *> &buttons) {
-        ui::SegmentedRow row(custom, customRows, name, label,
-                             strings::get("header_footer.progress_bar_detail"));
-        for (const bool enabled : { false, true }) {
-            auto *button = row.add(QString(name) + (enabled ? "_on" : "_off"),
-                                   strings::get(enabled ? "common.on" : "common.off"));
-            button->setProperty("switch_on", enabled);
-            buttons.append(button);
-        }
+    customRows->addSpacing(metrics::spacing::section);
+    // Off, or the edge the bar runs along.
+    ui::SegmentedRow barRow(custom, customRows, "headerFooterProgressBar",
+                            strings::get("header_footer.progress_bar"),
+                            strings::get("header_footer.progress_bar_detail"));
+    using headerfooter::BarEdge;
+
+    struct BarChoice
+    {
+        BarEdge edge;
+        const char *id, *label;
     };
-    switchRow("rrHeaderFooterProgressBar", strings::get("header_footer.progress_bar"),
-              progressBarButtons);
-    customRows->addSpacing(metrics::spacing::row);
+
+    for (const auto &choice :
+         { BarChoice{ BarEdge::None, "off", "common.off" },
+           BarChoice{ BarEdge::Bottom, "bottom", "header_footer.progress_bar_bottom" },
+           BarChoice{ BarEdge::Top, "top", "header_footer.progress_bar_top" } }) {
+        auto *button = barRow.add(QString("headerFooterProgressBar_") + choice.id,
+                                  strings::get(choice.label));
+        button->setProperty("bar_edge", int(choice.edge));
+        progressBarButtons.append(button);
+    }
+    // Ticks for chapter starts, a toggle beside the edges, as the rotation
+    // lock sits beside the orientations.
+    auto *ticks = new ui::Button({}, custom);
+    progressTicksButton = ticks;
+    ticks->setObjectName("headerFooterProgressTicks");
+    ticks->setCheckable(true);
+    ticks->setFocusPolicy(Qt::NoFocus);
+    ticks->setProperty("segment_first", true);
+    ui::setLook(ticks, ui::looks::segment(true));
+    const auto ticksLabel = strings::get("header_footer.progress_ticks");
+    ticks->setAccessibleName(ticksLabel);
+    ticks->setToolTip(ticksLabel);
+    buttonIcon(ticks, ControlIcon::Ruler);
+    ticks->setIconSize(QSize(metrics::control::chapterIconSize + ui::px(6),
+                             metrics::control::chapterIconSize + ui::px(6)));
+    ticks->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    ticks->setFixedWidth(rowHeight + ui::px(16));
+    barRow.append(ticks);
+    customRows->addSpacing(metrics::spacing::section);
     auto *divider = new ui::Panel(custom);
-    divider->setObjectName("rrHeaderFooterSizeDivider");
+    divider->setObjectName("headerFooterSizeDivider");
     divider->setFixedHeight(metrics::control::border);
     divider->setDividers(Qt::TopEdge);
     customRows->addWidget(divider);
-    headerSizeControl = new StripSizeControl(custom, false);
-    footerSizeControl = new StripSizeControl(custom, true);
+    using Mode = ui::SettingSlider::MarkerMode;
+    const QVector<int> sizes{ headerfooter::offSize, headerfooter::smallSize,
+                              headerfooter::mediumSize, headerfooter::largeSize,
+                              headerfooter::maximumSize };
+    headerSizeControl = new StripSizeControl(
+            custom, "headerTextSize", strings::get("reader.header"), sizes, Mode::Checkpoints);
+    footerSizeControl = new StripSizeControl(
+            custom, "footerTextSize", strings::get("reader.footer"), sizes, Mode::Checkpoints);
+    paddingControl =
+            new StripSizeControl(custom, "stripPadding", strings::get("reader.strip_padding"),
+                                 { 0, 12, 24, 36, headerfooter::maximumExtraHeight }, Mode::Stops);
     customRows->addWidget(headerSizeControl);
     customRows->addWidget(footerSizeControl);
+    customRows->addWidget(paddingControl);
+}
+
+void AppearancePanel::installPresets(AppearanceSheet &sheet)
+{
+    presets = new TextPresetSection(&sheet);
+    sheet.setTopSection(presets);
+}
+
+void AppearancePanel::showPhonePreset(bool phone)
+{
+    for (auto *card : presetCards)
+        if (card->preset() == headerfooter::Preset::Phone)
+            card->setVisible(phone);
+}
+
+TextPresetSection &AppearancePanel::presetSection() const
+{
+    return *presets;
+}
+
+QString AppearancePanel::fontFamily() const
+{
+    return fontButton->resolvedFace();
+}
+
+void AppearancePanel::onFontRequested(QObject *context, const std::function<void()> &requested)
+{
+    QObject::connect(fontButton, &QPushButton::clicked, context, requested);
+}
+
+void AppearancePanel::bindTypography(QObject *context, AppearanceController &appearanceEdit)
+{
+    sizeSlider->committed = [&appearanceEdit](int value) {
+        const int pixels = kobalt::halfPointPixels(value);
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || pixels != settings->fontSize())
+            appearanceEdit.mutate(
+                    [pixels](ReaderSession &preview) { preview.style(pixels, preview.spacing()); });
+    };
+    QObject::connect(sizeSlider, &QSlider::valueChanged, context,
+                     [sizeSlider = sizeSlider](int value) {
+                         sizeSlider->valueLabel()->setText(
+                                 strings::get("reader.text_size_value")
+                                         .arg(QString::number(value / 2.0, 'f', value % 2)));
+                     });
+    opticalSizeSlider->committed = [&appearanceEdit](int value) {
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || value != settings->opticalSize())
+            appearanceEdit.mutate(
+                    [value](ReaderSession &preview) { preview.setOpticalSize(value); });
+    };
+    QObject::connect(
+            opticalSizeSlider, &QSlider::valueChanged, context,
+            [opticalSizeSlider = opticalSizeSlider](int value) {
+                opticalSizeSlider->valueLabel()->setText(
+                        strings::get("reader.text_size_value").arg(QString::number(value)));
+            });
+    weightSlider->committed = [&appearanceEdit](int value) {
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || value != settings->thickness())
+            appearanceEdit.mutate([value](ReaderSession &preview) { preview.setThickness(value); });
+    };
+    variableWeightSlider->committed = [&appearanceEdit](int value) {
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || value != settings->weight())
+            appearanceEdit.mutate([value](ReaderSession &preview) { preview.setWeight(value); });
+    };
+    QObject::connect(variableWeightSlider, &QSlider::valueChanged, context,
+                     [variableWeightSlider = variableWeightSlider](int value) {
+                         variableWeightSlider->valueLabel()->setText(QString::number(value));
+                     });
+    spacingSlider->committed = [&appearanceEdit](int value) {
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || value != settings->spacing())
+            appearanceEdit.mutate(
+                    [value](ReaderSession &preview) { preview.style(preview.fontSize(), value); });
+    };
+    marginSlider->committed = [&appearanceEdit](int value) {
+        const int pixels = kobalt::readingPixels(value);
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || pixels != settings->margin())
+            appearanceEdit.mutate([pixels](ReaderSession &preview) {
+                preview.style(preview.fontSize(), preview.spacing(), preview.fontFace(), pixels);
+            });
+    };
+    verticalMarginSlider->committed = [&appearanceEdit](int value) {
+        const int pixels = kobalt::readingPixels(value);
+        const auto *settings = appearanceEdit.current();
+        if (appearanceEdit.queued() || pixels != settings->topMargin()
+            || pixels != settings->bottomMargin())
+            appearanceEdit.mutate(
+                    [pixels](ReaderSession &preview) { preview.setVerticalMargins(pixels); });
+    };
+    for (auto *button : alignmentButtons) {
+        const QString value = button->property("alignment").toString();
+        QObject::connect(button, &QPushButton::clicked, context, [&appearanceEdit, value] {
+            const auto *settings = appearanceEdit.current();
+            if (appearanceEdit.queued() || value != settings->alignment())
+                appearanceEdit.mutate([value](ReaderSession &preview) {
+                    preview.style(preview.fontSize(), preview.spacing(), preview.fontFace(),
+                                  preview.margin(), value);
+                });
+        });
+    }
+    for (auto *button : hyphenButtons) {
+        const QString value = button->property("hyphenation").toString();
+        QObject::connect(button, &QPushButton::clicked, context, [&appearanceEdit, value] {
+            const auto *settings = appearanceEdit.current();
+            if (appearanceEdit.queued() || value != settings->hyphenation())
+                appearanceEdit.mutate(
+                        [value](ReaderSession &preview) { preview.setHyphenation(value); });
+        });
+    }
+}
+
+void AppearancePanel::syncTypography(
+        ReaderSession &settings,
+        const std::function<void(const ui::SampleAppearance &)> &updateSample,
+        const std::function<void()> &fit)
+{
+    if (!sizeSlider->interacting()) {
+        const int halfPoints = kobalt::pixelHalfPoints(settings.fontSize());
+        sizeSlider->setValue(halfPoints);
+        sizeSlider->valueLabel()->setText(
+                strings::get("reader.text_size_value")
+                        .arg(QString::number(halfPoints / 2.0, 'f', halfPoints % 2)));
+    }
+    const auto optical = settings.opticalSizeAxis();
+    ui::controlRowOf(opticalSizeSlider)->setVisible(optical.available());
+    if (optical.available() && !opticalSizeSlider->interacting()) {
+        opticalSizeSlider->setRange(qCeil(optical.minimum), qFloor(optical.maximum));
+        QVector<int> stops{ opticalSizeSlider->minimum() };
+        for (const int size : { 6, 8, 10, 12, 14, 18, 24, 36, 48, 72, 96, 144 }) {
+            if (size > opticalSizeSlider->minimum() && size < opticalSizeSlider->maximum()) {
+                stops.append(size);
+            }
+        }
+        stops.append(opticalSizeSlider->maximum());
+        opticalSizeSlider->setMarkers(stops, ui::SettingSlider::MarkerMode::Stops);
+        opticalSizeSlider->setValue(qRound(settings.opticalSize()));
+        const auto caption = strings::get("reader.text_size_value")
+                                     .arg(QString::number(opticalSizeSlider->value()));
+        opticalSizeSlider->valueLabel()->setText(caption);
+    }
+    const auto bionic = settings.state().value("bold_reading").toString("off");
+    const bool normalWeight = bionic == "off";
+    const auto weightAxis = settings.weightAxis();
+    // The selected-font button follows the displayed page's appearance.
+    const ui::SampleAppearance sampleAppearance{
+        normalWeight ? settings.state().value("weight_steps").toInt(settings.thickness()) : 0,
+        bionic
+    };
+    updateSample(sampleAppearance);
+    fontButton->setAppearance(sampleAppearance);
+    for (auto *slider : { weightSlider, variableWeightSlider }) {
+        slider->setEnabled(normalWeight);
+        for (auto *step : slider->stepButtons())
+            step->setEnabled(normalWeight);
+    }
+    ui::controlRowOf(variableWeightSlider)->setVisible(weightAxis.available());
+    fit();
+    if (!weightSlider->interacting()) {
+        weightSlider->setValue(normalWeight ? settings.thickness() : 0);
+        weightSlider->valueLabel()->setText(
+                normalWeight ? strings::get("reader.weight_value").arg(settings.thickness())
+                             : strings::get("reader.bionic_weight_locked"));
+    }
+    if (weightAxis.available() && !variableWeightSlider->interacting()) {
+        variableWeightSlider->setRange(weightAxis.minimum, weightAxis.maximum);
+        QVector<int> stops{ weightAxis.minimum };
+        for (const int weight : { 100, 200, 300, 400, 450, 500, 600, 700, 800, 900 }) {
+            if (weight > weightAxis.minimum && weight < weightAxis.maximum) {
+                stops.append(weight);
+            }
+        }
+        stops.append(weightAxis.maximum);
+        variableWeightSlider->setMarkers(stops, ui::SettingSlider::MarkerMode::Stops);
+        variableWeightSlider->setPageStep(50);
+        variableWeightSlider->setValue(normalWeight ? settings.weight() : weightAxis.defaultValue);
+        variableWeightSlider->valueLabel()->setText(
+                normalWeight ? QString::number(settings.weight())
+                             : strings::get("reader.bionic_weight_locked"));
+    }
+    if (!spacingSlider->interacting()) {
+        spacingSlider->setValue(settings.spacing());
+        spacingSlider->valueLabel()->setText(strings::percentage(settings.spacing()));
+    }
+    const auto syncMargin = [&](ui::SettingSlider *slider, int pixels) {
+        if (slider->interacting())
+            return;
+        const int limit = settings.marginLimit();
+        if (slider->maximum() != limit) {
+            slider->setMaximum(limit);
+            // Aim for ten intervals. Leave out a tick too close to the endpoint.
+            const int interval = qMax(1, qRound(limit / (10.0 * marginDragStep))) * marginDragStep;
+            QVector<int> marks{ 0 };
+            for (int value = interval; value <= limit - interval / 2; value += interval)
+                marks.append(value);
+            marks.append(limit);
+            slider->setMarkers(marks);
+        }
+        slider->setValue(kobalt::sliderMarginDesign(pixels));
+        slider->valueLabel()->setText(QString::number(slider->value()));
+    };
+    syncMargin(marginSlider, settings.margin());
+    syncMargin(verticalMarginSlider, settings.topMargin());
+    fontButton->setFace(settings.fontFace());
+    for (auto *button : hyphenButtons)
+        button->setChecked(button->property("hyphenation").toString() == settings.hyphenation());
+    for (auto *button : alignmentButtons)
+        button->setChecked(button->property("alignment").toString() == settings.alignment());
+}
+
+void AppearancePanel::bindMargins(QObject *context,
+                                  const std::function<void(AppearancePreview::Axis)> &adjusting,
+                                  const std::function<void()> &changed)
+{
+    const auto previewMargins = [&](kobalt::ui::SettingSlider *slider,
+                                    kobalt::reader::AppearancePreview::Axis axis) {
+        // The guides appear with the next page. A drag or a press draws once, when it is ready.
+        slider->adjusting = [adjusting, axis] { adjusting(axis); };
+        QObject::connect(slider, &QSlider::valueChanged, context, changed);
+    };
+    previewMargins(marginSlider, kobalt::reader::AppearancePreview::Axis::Horizontal);
+    previewMargins(verticalMarginSlider, kobalt::reader::AppearancePreview::Axis::Vertical);
+}
+
+int AppearancePanel::horizontalMargin() const
+{
+    return kobalt::readingPixels(marginSlider->value());
+}
+
+int AppearancePanel::verticalMargin() const
+{
+    return kobalt::readingPixels(verticalMarginSlider->value());
+}
+
+bool AppearancePanel::adjustingMargins() const
+{
+    return marginSlider->interacting() || verticalMarginSlider->interacting();
+}
+
+void AppearancePanel::bindRotation(QObject *context, const std::function<void(int)> &rotate,
+                                   const std::function<void()> &automatic,
+                                   const std::function<void()> &toggleLock)
+{
+    for (auto *button : rotationButtons) {
+        const int value = button->property("orientation").toInt();
+        QObject::connect(button, &QPushButton::clicked, context,
+                         [rotate, value] { rotate(value); });
+    }
+    if (autoRotateOption)
+        QObject::connect(autoRotateOption, &QPushButton::clicked, context, automatic);
+    if (lockRotationOption)
+        QObject::connect(lockRotationOption, &QPushButton::clicked, context, toggleLock);
+}
+
+bool AppearancePanel::isRotationControl(QPushButton *button) const
+{
+    return button
+            && (rotationButtons.contains(button) || button == autoRotateOption
+                || button == lockRotationOption);
+}
+
+void AppearancePanel::syncRotation(bool locked, bool automatic, int manual)
+{
+    for (auto *button : rotationButtons) {
+        button->setEnabled(!locked);
+        button->setChecked(!automatic && button->property("orientation").toInt() == manual);
+    }
+    if (autoRotateOption) {
+        autoRotateOption->setEnabled(!locked);
+        autoRotateOption->setChecked(automatic);
+    }
+    if (lockRotationOption) {
+        ui::buttonIcon(lockRotationOption,
+                       locked ? ui::ControlIcon::Lock : ui::ControlIcon::LockOpen);
+        lockRotationOption->setChecked(locked);
+    }
+}
+
+void AppearancePanel::onHeaderFooterRequested(QObject *context,
+                                              const std::function<void()> &requested)
+{
+    QObject::connect(headerFooterRow, &QPushButton::clicked, context, requested);
+}
+
+void AppearancePanel::onPresetChosen(QObject *context,
+                                     const std::function<void(headerfooter::Preset)> &chosen)
+{
+    for (auto *card : presetCards) {
+        const auto preset = card->preset();
+        QObject::connect(card, &QPushButton::clicked, context,
+                         [chosen, preset] { chosen(preset); });
+    }
+}
+
+void AppearancePanel::onSlotChosen(const std::function<void(int)> &chosen)
+{
+    slotMap->chosen = chosen;
+}
+
+void AppearancePanel::bindSizes(const std::function<void(int)> &padding,
+                                const std::function<void(bool, int)> &size)
+{
+    paddingControl->slider->committed = padding;
+    headerSizeControl->slider->committed = [size](int value) { size(false, value); };
+    footerSizeControl->slider->committed = [size](int value) { size(true, value); };
+}
+
+void AppearancePanel::bindProgress(
+        QObject *context,
+        const std::function<void(const std::function<void(headerfooter::Layout &)> &)> &editCustom)
+{
+    for (auto *button : progressBarButtons) {
+        using kobalt::headerfooter::BarEdge;
+        const auto edge = BarEdge(button->property("bar_edge").toInt());
+        QObject::connect(button, &QPushButton::clicked, context, [editCustom, edge] {
+            editCustom([edge](kobalt::headerfooter::Layout &custom) {
+                custom.progressBar = edge != BarEdge::None;
+                // Off keeps the edge, so turning the bar on again restores it.
+                if (edge != BarEdge::None)
+                    custom.progressBarTop = edge == BarEdge::Top;
+            });
+        });
+    }
+    if (progressTicksButton)
+        QObject::connect(progressTicksButton, &QPushButton::clicked, context,
+                         [editCustom](bool checked) {
+                             editCustom([checked](kobalt::headerfooter::Layout &custom) {
+                                 custom.progressTicks = checked;
+                             });
+                         });
+}
+
+void AppearancePanel::syncHeaderFooter(const headerfooter::Layout &current,
+                                       const headerfooter::Layout &custom,
+                                       headerfooter::Preset chromePreset, bool modified)
+{
+    using namespace kobalt::headerfooter;
+    for (auto *card : presetCards) {
+        auto configuration =
+                card->preset() == Preset::Custom ? custom : presetLayout(card->preset());
+        configuration.headerSize = configuration.footerSize = smallSize;
+        configuration.headerEnabled = configuration.footerEnabled = true;
+        card->setLayout(configuration);
+        card->setModified(card->preset() == Preset::Custom && modified);
+        card->setChecked(card->preset() == chromePreset);
+    }
+    headerSizeControl->setSize(current.headerSize, current.headerEnabled);
+    footerSizeControl->setSize(current.footerSize, current.footerEnabled);
+    paddingControl->setSize(current.stripPadding, true);
+    for (auto *button : progressBarButtons)
+        button->setChecked(button->property("bar_edge").toInt()
+                           == int(kobalt::headerfooter::progressEdge(current)));
+    if (progressTicksButton) {
+        progressTicksButton->setChecked(current.progressTicks);
+        // Ticks need a bar to sit on.
+        progressTicksButton->setEnabled(current.progressBar);
+    }
+    // A modified Custom layout carries a star, as on its card.
+    const bool starred = chromePreset == Preset::Custom && modified;
+    headerFooterRow->setText(
+            starred ? strings::get("header_footer.preset.modified").arg(presetLabel(chromePreset))
+                    : presetLabel(chromePreset));
+    headerFooterRow->setAccessibleName(
+            strings::get("header_footer.slot_value")
+                    .arg(strings::get("header_footer.title"),
+                         starred ? strings::get("header_footer.preset.modified_name")
+                                           .arg(presetLabel(chromePreset))
+                                 : presetLabel(chromePreset)));
+}
+
+void AppearancePanel::syncSlots(const headerfooter::Layout &current,
+                                const headerfooter::Values &values, qreal fraction,
+                                const QVector<double> &ticks)
+{
+    using namespace kobalt::headerfooter;
+    kobalt::reader::SlotContents contents;
+    for (int slot = 0; slot < slotCount; ++slot)
+        contents[slot] = content(current.slotFields[slot], values, current.uppercase[slot]);
+    const char *hint = "header_footer.custom_hint";
+    if (!current.headerEnabled && !current.footerEnabled)
+        hint = "header_footer.both_off_hint";
+    else if (!current.headerEnabled)
+        hint = "header_footer.header_off_hint";
+    else if (!current.footerEnabled)
+        hint = "header_footer.footer_off_hint";
+    slotHint->setText(strings::get(hint));
+    slotMap->setSlots(current, contents);
+    slotMap->setProgress(fraction, ticks);
+}
+
+bool AppearancePanel::slotsVisible() const
+{
+    return slotMap && slotMap->isVisible();
+}
+
+void AppearancePanel::setProgress(qreal fraction, const QVector<double> &ticks)
+{
+    slotMap->setProgress(fraction, ticks);
+}
+
+void AppearancePanel::setBodyLayout(const ReadingPage::ReflowLayout &layout)
+{
+    slotMap->setBodyLayout(layout);
+}
+
+void AppearancePanel::updateBattery(const headerfooter::Values &values)
+{
+    slotMap->updateBattery(values);
 }
 } // namespace kobalt::reader

@@ -2,6 +2,7 @@
 #include "bookmark_store.h"
 #include "highlight_store.h"
 #include "profile_connection.h"
+#include "profile_database.h"
 #include "reader_storage.h"
 #include "support/qt_compat.h"
 #include <QCryptographicHash>
@@ -20,29 +21,12 @@
 
 namespace kobalt {
 namespace {
+using storage::profileBytes;
 using storage::profile::check;
 using storage::profile::Connection;
 using storage::profile::Failure;
 using storage::profile::guarded;
 constexpr int bookmarkKind = 0, highlightKind = 1;
-
-QString utf8Text(const QVariant &value)
-{
-    // Qt 5.2's SQLite TEXT conversion stops at embedded NUL. These columns
-    // are selected as BLOBs from an explicitly checked UTF-8 database.
-    const auto bytes = value.toByteArray();
-    int prefix = 0;
-    while (prefix + 2 < bytes.size() && static_cast<unsigned char>(bytes[prefix]) == 0xef
-           && static_cast<unsigned char>(bytes[prefix + 1]) == 0xbb
-           && static_cast<unsigned char>(bytes[prefix + 2]) == 0xbf)
-        prefix += 3;
-    auto text = QString::fromUtf8(bytes.constData() + prefix, bytes.size() - prefix);
-    // A field has no byte-order header. Preserve every literal initial FEFF
-    // rather than letting a Qt decoder consume it as an encoding signature.
-    if (prefix)
-        text.prepend(QString(prefix / 3, QChar(0xfeff)));
-    return text;
-}
 
 void execute(QSqlQuery &q)
 {
@@ -52,11 +36,6 @@ void execute(QSqlQuery &q)
 QString sqlString(const QString &text)
 {
     return text.isNull() ? QStringLiteral("") : text;
-}
-
-QByteArray sqlUtf8(const QString &text)
-{
-    return text.isEmpty() ? QByteArray("") : text.toUtf8();
 }
 
 QString listName(int kind)
@@ -229,17 +208,17 @@ void putBook(Connection &c, const AnnotationBook &book)
     check(q.prepare(
                   "INSERT OR IGNORE INTO books VALUES(CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT))"),
           "database-write");
-    q.addBindValue(sqlUtf8(book.key));
-    q.addBindValue(sqlUtf8(book.identity));
-    q.addBindValue(sqlUtf8(QString::fromLatin1(book.fingerprint)));
-    q.addBindValue(sqlUtf8(book.title));
+    q.addBindValue(profileBytes(book.key));
+    q.addBindValue(profileBytes(book.identity));
+    q.addBindValue(profileBytes(QString::fromLatin1(book.fingerprint)));
+    q.addBindValue(profileBytes(book.title));
     execute(q);
     check(q.prepare(
                   "UPDATE books SET identity=CAST(? AS TEXT),fingerprint=CAST(? AS TEXT),title=CAST(? AS TEXT) WHERE book=?"),
           "database-write");
-    q.addBindValue(sqlUtf8(book.identity));
-    q.addBindValue(sqlUtf8(QString::fromLatin1(book.fingerprint)));
-    q.addBindValue(sqlUtf8(book.title));
+    q.addBindValue(profileBytes(book.identity));
+    q.addBindValue(profileBytes(QString::fromLatin1(book.fingerprint)));
+    q.addBindValue(profileBytes(book.title));
     q.addBindValue(book.key);
     execute(q);
 }
@@ -247,17 +226,17 @@ void putBook(Connection &c, const AnnotationBook &book)
 Highlight readHighlight(const QSqlQuery &q, bool compact = false)
 {
     Highlight h;
-    h.id = utf8Text(q.value(0));
-    h.start = utf8Text(q.value(1));
-    h.end = utf8Text(q.value(2));
-    h.text = utf8Text(q.value(3));
-    h.chapter = utf8Text(q.value(4));
-    h.created = QDateTime::fromString(utf8Text(q.value(5)), Qt::ISODate).toUTC();
-    h.color = utf8Text(q.value(6));
-    h.style = utf8Text(q.value(7));
-    h.note = utf8Text(q.value(8));
-    h.chosenStart = utf8Text(q.value(9));
-    h.chosenEnd = utf8Text(q.value(10));
+    h.id = storage::profileText(q.value(0));
+    h.start = storage::profileText(q.value(1));
+    h.end = storage::profileText(q.value(2));
+    h.text = storage::profileText(q.value(3));
+    h.chapter = storage::profileText(q.value(4));
+    h.created = QDateTime::fromString(storage::profileText(q.value(5)), Qt::ISODate).toUTC();
+    h.color = storage::profileText(q.value(6));
+    h.style = storage::profileText(q.value(7));
+    h.note = storage::profileText(q.value(8));
+    h.chosenStart = storage::profileText(q.value(9));
+    h.chosenEnd = storage::profileText(q.value(10));
     const int startPolicy = q.value(11).toInt(), endPolicy = q.value(12).toInt();
     check((startPolicy == 0 || startPolicy == 1) && (endPolicy == 0 || endPolicy == 1),
           "invalid-database");
@@ -266,6 +245,7 @@ Highlight readHighlight(const QSqlQuery &q, bool compact = false)
     check((startPolicy || h.chosenStart.isEmpty()) && (endPolicy || h.chosenEnd.isEmpty()),
           "invalid-database");
     h.detailsLoaded = !compact;
+    h.compactNote = compact && q.value(16).toInt() != 0;
     return h;
 }
 
@@ -284,7 +264,7 @@ QVector<Highlight> readRows(Connection &c, const QString &key, int kind,
     loaded.revision = list.value(0).toLongLong();
     const int expected = list.value(1).toInt();
     const qint64 bytes = list.value(2).toLongLong();
-    loaded.adoptedFrom = utf8Text(list.value(3));
+    loaded.adoptedFrom = storage::profileText(list.value(3));
     check(loaded.revision >= 0 && expected >= 0 && expected <= 2000 && bytes >= 0
                   && bytes <= limit(kind),
           "invalid-database");
@@ -293,71 +273,54 @@ QVector<Highlight> readRows(Connection &c, const QString &key, int kind,
     // into QStrings. Actual UTF-16 and JSON byte limits are checked below.
     QSqlQuery bounds(c.db);
     bounds.setForwardOnly(true);
-    check(bounds.prepare(
-                  "SELECT count(*) FROM entries WHERE book=? AND kind=? AND ("
-                  "length(CAST(id AS BLOB))>512 OR length(CAST(start AS BLOB))>16384 OR "
-                  "length(CAST(end AS BLOB))>16384 OR length(CAST(text AS BLOB))>? OR "
-                  "length(CAST(chapter AS BLOB))>2048 OR length(CAST(created AS BLOB))>128 OR "
-                  "length(CAST(color AS BLOB))>256 OR length(CAST(style AS BLOB))>256 OR "
-                  "length(CAST(note AS BLOB))>262144 OR length(CAST(chosen_start AS BLOB))>16384 OR "
-                  "length(CAST(chosen_end AS BLOB))>16384)"),
-          "invalid-database");
-    bounds.addBindValue(key);
-    bounds.addBindValue(kind);
+    QString status = QStringLiteral(
+            "SELECT max(CASE WHEN "
+            "length(CAST(id AS BLOB))>512 OR length(CAST(start AS BLOB))>16384 OR "
+            "length(CAST(end AS BLOB))>16384 OR length(CAST(text AS BLOB))>? OR "
+            "length(CAST(chapter AS BLOB))>2048 OR length(CAST(created AS BLOB))>128 OR "
+            "length(CAST(color AS BLOB))>256 OR length(CAST(style AS BLOB))>256 OR "
+            "length(CAST(note AS BLOB))>262144 OR length(CAST(chosen_start AS BLOB))>16384 OR "
+            "length(CAST(chosen_end AS BLOB))>16384 THEN 2 "
+            "WHEN (start_policy=0 AND chosen_start<>'') OR (end_policy=0 AND chosen_end<>'') ");
+    if (compact)
+        status += QStringLiteral(
+                "OR typeof(text)<>'text' OR typeof(chapter)<>'text' OR typeof(note)<>'text' OR "
+                "typeof(id)<>'text' OR typeof(start)<>'text' OR typeof(end)<>'text' OR "
+                "typeof(created)<>'text' OR typeof(color)<>'text' OR typeof(style)<>'text' OR "
+                "typeof(chosen_start)<>'text' OR typeof(chosen_end)<>'text' OR "
+                "typeof(bytes)<>'integer' OR bytes<=0 OR bytes>8388608 OR "
+                "typeof(ordinal)<>'integer' OR ordinal<0 OR "
+                "typeof(start_policy)<>'integer' OR typeof(end_policy)<>'integer' OR "
+                "length(CAST(text AS BLOB))=0 OR length(CAST(text AS BLOB))+"
+                "length(CAST(chapter AS BLOB))+length(CAST(note AS BLOB))+length(CAST(id AS BLOB))+"
+                "length(CAST(start AS BLOB))+length(CAST(end AS BLOB))+length(CAST(created AS BLOB))+"
+                "length(CAST(color AS BLOB))+length(CAST(style AS BLOB))+length(CAST(chosen_start AS BLOB))+"
+                "length(CAST(chosen_end AS BLOB))>bytes ");
+    if (kind == bookmarkKind)
+        status += QStringLiteral(
+                "OR end<>'' OR note<>'' OR chosen_start<>'' OR chosen_end<>'' OR "
+                "start_policy<>0 OR end_policy<>0 OR color<>'gray' OR style<>'shaded' ");
+    status += QStringLiteral("THEN 1 ELSE 0 END) FROM entries WHERE book=? AND kind=?");
+    check(bounds.prepare(status), "invalid-database");
     bounds.addBindValue(kind == highlightKind ? 4 * HighlightStore::maxTextUnits : 2048);
-    check(bounds.exec() && bounds.next() && bounds.value(0).toInt() == 0, "storage-limit");
-    bounds.finish();
-    if (compact) {
-        check(bounds.prepare(
-                      "SELECT count(*) FROM entries WHERE book=? AND kind=1 AND ("
-                      "typeof(text)<>'text' OR typeof(chapter)<>'text' OR typeof(note)<>'text' OR "
-                      "typeof(id)<>'text' OR typeof(start)<>'text' OR typeof(end)<>'text' OR "
-                      "typeof(created)<>'text' OR typeof(color)<>'text' OR typeof(style)<>'text' OR "
-                      "typeof(chosen_start)<>'text' OR typeof(chosen_end)<>'text' OR "
-                      "typeof(bytes)<>'integer' OR bytes<=0 OR bytes>8388608 OR "
-                      "typeof(ordinal)<>'integer' OR ordinal<0 OR "
-                      "typeof(start_policy)<>'integer' OR typeof(end_policy)<>'integer' OR "
-                      "length(CAST(text AS BLOB))=0 OR length(CAST(text AS BLOB))+"
-                      "length(CAST(chapter AS BLOB))+length(CAST(note AS BLOB))+length(CAST(id AS BLOB))+"
-                      "length(CAST(start AS BLOB))+length(CAST(end AS BLOB))+length(CAST(created AS BLOB))+"
-                      "length(CAST(color AS BLOB))+length(CAST(style AS BLOB))+length(CAST(chosen_start AS BLOB))+"
-                      "length(CAST(chosen_end AS BLOB))>bytes)"),
-              "invalid-database");
-        bounds.addBindValue(key);
-        check(bounds.exec() && bounds.next() && bounds.value(0).toInt() == 0, "invalid-database");
-        bounds.finish();
-    }
-    check(bounds.prepare(
-                  "SELECT count(*) FROM entries WHERE book=? AND kind=? AND ("
-                  "(start_policy=0 AND chosen_start<>'') OR (end_policy=0 AND chosen_end<>''))"),
-          "invalid-database");
     bounds.addBindValue(key);
     bounds.addBindValue(kind);
-    check(bounds.exec() && bounds.next() && bounds.value(0).toInt() == 0, "invalid-database");
+    check(bounds.exec() && bounds.next(), "storage-limit");
+    const int problem = bounds.value(0).toInt();
+    check(problem != 2, "storage-limit");
+    check(problem == 0, "invalid-database");
     bounds.finish();
-    if (kind == bookmarkKind) {
-        // Bookmark rows never carry highlight-only payloads. Do not let hidden
-        // fields accumulate outside the bookmark quota during normalization.
-        check(bounds.prepare(
-                      "SELECT count(*) FROM entries WHERE book=? AND kind=0 AND ("
-                      "end<>'' OR note<>'' OR chosen_start<>'' OR chosen_end<>'' OR "
-                      "start_policy<>0 OR end_policy<>0 OR color<>'gray' OR style<>'shaded')"),
-              "invalid-database");
-        bounds.addBindValue(key);
-        check(bounds.exec() && bounds.next() && bounds.value(0).toInt() == 0, "invalid-database");
-        bounds.finish();
-    }
     QSqlQuery q(c.db);
     q.setForwardOnly(true);
     const auto projection = compact
             ? QStringLiteral(
                       "CAST(id AS BLOB),CAST(start AS BLOB),CAST(end AS BLOB),X'',X'',CAST(created AS BLOB),"
                       "CAST(color AS BLOB),CAST(style AS BLOB),X'',CAST(chosen_start AS BLOB),CAST(chosen_end AS BLOB),"
-                      "start_policy,end_policy,bytes,ordinal,typeof(ordinal)")
+                      "start_policy,end_policy,bytes,ordinal,typeof(ordinal),note<>''")
             : QStringLiteral(
                       "CAST(id AS BLOB),CAST(start AS BLOB),CAST(end AS BLOB),CAST(text AS BLOB),CAST(chapter AS BLOB),"
                       "CAST(created AS BLOB),CAST(color AS BLOB),CAST(style AS BLOB),CAST(note AS BLOB),"
-                      "CAST(chosen_start AS BLOB),CAST(chosen_end AS BLOB),start_policy,end_policy,bytes,ordinal,typeof(ordinal)");
+                      "CAST(chosen_start AS BLOB),CAST(chosen_end AS BLOB),start_policy,end_policy,bytes,ordinal,typeof(ordinal),note<>''");
     check(q.prepare("SELECT " + projection
                     + " FROM entries WHERE book=? AND kind=? ORDER BY ordinal"),
           "invalid-database");
@@ -409,20 +372,20 @@ QVector<Highlight> readRows(Connection &c, const QString &key, int kind,
 void insertRow(QSqlQuery &q, const AnnotationBook &book, int kind, const Highlight &h,
                qint64 ordinal, int bytes)
 {
-    const QVariantList values{ sqlUtf8(book.key),
+    const QVariantList values{ profileBytes(book.key),
                                kind,
-                               sqlUtf8(h.id),
+                               profileBytes(h.id),
                                ordinal,
-                               sqlUtf8(h.start),
-                               sqlUtf8(h.end),
-                               sqlUtf8(h.text),
-                               sqlUtf8(h.chapter),
-                               sqlUtf8(h.created.toUTC().toString(Qt::ISODate)),
-                               sqlUtf8(h.color),
-                               sqlUtf8(h.style),
-                               sqlUtf8(h.note),
-                               sqlUtf8(h.sentenceStartPolicy ? h.chosenStart : QString()),
-                               sqlUtf8(h.sentenceEndPolicy ? h.chosenEnd : QString()),
+                               profileBytes(h.start),
+                               profileBytes(h.end),
+                               profileBytes(h.text),
+                               profileBytes(h.chapter),
+                               profileBytes(h.created.toUTC().toString(Qt::ISODate)),
+                               profileBytes(h.color),
+                               profileBytes(h.style),
+                               profileBytes(h.note),
+                               profileBytes(h.sentenceStartPolicy ? h.chosenStart : QString()),
+                               profileBytes(h.sentenceEndPolicy ? h.chosenEnd : QString()),
                                h.sentenceStartPolicy ? 1 : 0,
                                h.sentenceEndPolicy ? 1 : 0,
                                bytes };
@@ -475,7 +438,7 @@ Highlight readDetail(QSqlQuery &q, const QString &key, const QString &id, int ex
 {
     check(expectedBytes > 0 && expectedBytes <= HighlightStore::maxFileBytes, "missing-highlight");
     q.bindValue(0, key);
-    q.bindValue(1, sqlUtf8(id));
+    q.bindValue(1, profileBytes(id));
     check(q.exec() && q.next(), "invalid-highlight");
     const auto h = readHighlight(q);
     check(validHighlight(h) && q.value(13).toInt() == expectedBytes
@@ -510,40 +473,53 @@ Source source(Connection &c, const AnnotationBook &book, int kind)
     if (!book.identity.startsWith("file://"))
         return {};
     Source best;
-    QSet<QString> migrated;
     QSqlQuery q(c.db);
     q.setForwardOnly(true);
     check(q.prepare(
-                  "SELECT CAST(lists.book AS BLOB),lists.updated,CAST(books.identity AS BLOB) FROM lists JOIN books ON books.book=lists.book "
-                  "WHERE lists.kind=? AND lists.book<>? ORDER BY lists.updated DESC,lists.book"),
+                  "SELECT CAST(lists.book AS BLOB),lists.updated FROM books JOIN lists ON lists.book=books.book "
+                  "WHERE books.identity=CAST(? AS TEXT) AND lists.kind=? AND lists.book<>? "
+                  "ORDER BY lists.updated DESC,lists.book LIMIT 1"),
           "invalid-database");
+    q.addBindValue(storage::profileBytes(book.identity));
     q.addBindValue(kind);
     q.addBindValue(book.key);
     check(q.exec(), "invalid-database");
-    while (q.next()) {
-        const auto key = utf8Text(q.value(0));
-        migrated.insert(key);
-        if (best.key.isEmpty() && utf8Text(q.value(2)) == book.identity)
-            best = { key, {}, q.value(1).toLongLong(), true };
-    }
+    if (q.next())
+        best = { storage::profileText(q.value(0)), {}, q.value(1).toLongLong(), true };
     check(!q.lastError().isValid(), "invalid-database");
+    q.finish();
+
     const auto folders =
             QDir(book.root).entryList({ "file-*" }, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    if (folders.isEmpty())
+        return best;
+    QSqlQuery migrated(c.db);
+    check(migrated.prepare("SELECT 1 FROM lists WHERE book=? AND kind=?"), "invalid-database");
     for (int i = 0; i < folders.size() && i < 10000; ++i) {
-        if (folders[i] == book.key || migrated.contains(folders[i]))
+        if (folders[i] == book.key)
             continue;
         const QString folder = book.root + '/' + folders[i];
         const QFileInfo file(folder + '/' + listName(kind) + ".json");
         if (!file.exists())
+            continue;
+        const qint64 modified = file.lastModified().toMSecsSinceEpoch();
+        if (!best.key.isEmpty() && modified <= best.updated)
+            continue;
+        // A legacy copy stays retired even if an older writer updates its timestamp.
+        migrated.bindValue(0, folders[i]);
+        migrated.bindValue(1, kind);
+        check(migrated.exec(), "invalid-database");
+        const bool imported = migrated.next();
+        check(!migrated.lastError().isValid(), "invalid-database");
+        migrated.finish();
+        if (imported)
             continue;
         const auto metadata =
                 storage::readJsonFile(folder + "/book.json", BookmarkStore::maxFileBytes);
         if (metadata.status != storage::ReadStatus::Ok
             || metadata.object.value("identity").toString() != book.identity)
             continue;
-        const qint64 modified = file.lastModified().toMSecsSinceEpoch();
-        if (best.key.isEmpty() || modified > best.updated)
-            best = { folders[i], folder, modified, false };
+        best = { folders[i], folder, modified, false };
     }
     return best;
 }
@@ -664,8 +640,15 @@ void saveRows(const AnnotationBook &book, int kind, const QVector<Highlight> &ro
         for (int i = 0; i < rows.size(); ++i)
             next.ordinals.append(i);
     }
-    QVector<int> changed, moved;
-    QHash<int, Highlight> changedRows;
+
+    struct ChangedRow
+    {
+        int index;
+        Highlight row;
+    };
+
+    QVector<ChangedRow> changed;
+    QVector<int> moved;
     Connection c;
     c.open(book.root, book.database);
     c.begin();
@@ -694,8 +677,7 @@ void saveRows(const AnnotationBook &book, int kind, const QVector<Highlight> &ro
             }
             validate({ full }, kind);
             next.rowBytes.insert(h.id, rowBytes(full, kind));
-            changedRows.insert(i, full);
-            changed.append(i);
+            changed.append({ i, std::move(full) });
         }
     }
     const qint64 bytes = totalBytes(next.rowBytes, kind);
@@ -721,14 +703,14 @@ void saveRows(const AnnotationBook &book, int kind, const QVector<Highlight> &ro
         if (!next.rowBytes.contains(h.id)) {
             remove.bindValue(0, book.key);
             remove.bindValue(1, kind);
-            remove.bindValue(2, sqlUtf8(h.id));
+            remove.bindValue(2, profileBytes(h.id));
             execute(remove);
         }
     QSqlQuery insert(c.db);
     prepareInsert(insert);
-    for (int i : changed)
-        insertRow(insert, book, kind, changedRows.value(i), next.ordinals[i],
-                  next.rowBytes.value(rows[i].id));
+    for (const auto &change : changed)
+        insertRow(insert, book, kind, change.row, next.ordinals[change.index],
+                  next.rowBytes.value(change.row.id));
     QSqlQuery reorder(c.db);
     check(reorder.prepare(
                   "UPDATE entries SET ordinal=? WHERE book=? AND kind=? AND id=CAST(? AS TEXT)"),
@@ -737,7 +719,7 @@ void saveRows(const AnnotationBook &book, int kind, const QVector<Highlight> &ro
         reorder.bindValue(0, next.ordinals[i]);
         reorder.bindValue(1, book.key);
         reorder.bindValue(2, kind);
-        reorder.bindValue(3, sqlUtf8(rows[i].id));
+        reorder.bindValue(3, profileBytes(rows[i].id));
         execute(reorder);
     }
     if (kind == bookmarkKind)
@@ -898,30 +880,35 @@ bool AnnotationDatabase::excerpts(const AnnotationBook &book, const QStringList 
             query.setForwardOnly(true);
             check(query.prepare(
                           "SELECT CAST(id AS BLOB),CAST(text AS BLOB),CAST(chapter AS BLOB),bytes,"
-                          "length(CAST(text AS BLOB))+length(CAST(chapter AS BLOB)) "
+                          "length(CAST(text AS BLOB))+length(CAST(chapter AS BLOB))+length(CAST(note AS BLOB)),"
+                          "CAST(note AS BLOB) "
                           "FROM entries WHERE book=? AND kind=1 AND id IN ("
                           + placeholders.join(',')
                           + ") AND "
                             "typeof(id)='text' AND length(CAST(id AS BLOB))<=512 AND "
-                            "typeof(text)='text' AND typeof(chapter)='text' AND "
+                            "typeof(text)='text' AND typeof(chapter)='text' AND typeof(note)='text' AND "
                             "length(CAST(text AS BLOB)) BETWEEN 1 AND 1048576 AND length(CAST(chapter AS BLOB))<=2048 AND "
-                            "length(CAST(text AS BLOB))+length(CAST(chapter AS BLOB))<=bytes"),
+                            "length(CAST(note AS BLOB))<=262144 AND "
+                            "length(CAST(text AS BLOB))+length(CAST(chapter AS BLOB))+length(CAST(note AS BLOB))<=bytes"),
                   "invalid-database");
             query.addBindValue(book.key);
             for (int i = 0; i < count; ++i)
-                query.addBindValue(sqlUtf8(ids[offset + i]));
+                query.addBindValue(profileBytes(ids[offset + i]));
             check(query.exec(), "invalid-highlight");
             int received = 0;
             while (query.next()) {
-                const auto id = utf8Text(query.value(0));
+                const auto id = storage::profileText(query.value(0));
                 const int size = state.rowBytes.value(id);
                 check(seen.contains(id) && !fetched.contains(id) && size > 0
                               && query.value(3).toLongLong() == size
                               && query.value(4).toLongLong() <= size,
                       "invalid-highlight");
-                HighlightExcerpt row{ id, utf8Text(query.value(1)), utf8Text(query.value(2)) };
+                HighlightExcerpt row{ id, storage::profileText(query.value(1)),
+                                      storage::profileText(query.value(2)),
+                                      storage::profileText(query.value(5)) };
                 check(!row.text.isEmpty() && row.text.size() <= HighlightStore::maxTextUnits
-                              && row.chapter.size() <= 512,
+                              && row.chapter.size() <= 512
+                              && row.note.size() <= HighlightStore::maxNoteUnits,
                       "invalid-highlight");
                 fetched.insert(id, row);
                 ++received;

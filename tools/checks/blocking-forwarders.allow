@@ -1,0 +1,4 @@
+# mainthread::AllowBlocking scopes whose reason comes from a caller, checked by
+# source-checks.cmake. Each line is `path|function|reason`. The reasons the
+# callers pass belong in blocking-reasons.allow.
+src/sync/sync_coordinator.cpp|SyncCoordinator::releaseConnection|A sync that ends at sleep or while closing releases Wi-Fi. The reader names which.

@@ -6,7 +6,8 @@
 
 namespace kobalt {
 namespace {
-Qt::ScreenOrientation validOrientation(int value)
+Qt::ScreenOrientation validOrientation(int value,
+                                       Qt::ScreenOrientation fallback = Qt::PortraitOrientation)
 {
     switch (value) {
     case Qt::PortraitOrientation:
@@ -15,7 +16,7 @@ Qt::ScreenOrientation validOrientation(int value)
     case Qt::InvertedLandscapeOrientation:
         return static_cast<Qt::ScreenOrientation>(value);
     default:
-        return Qt::PortraitOrientation;
+        return fallback;
     }
 }
 
@@ -77,7 +78,7 @@ ReaderOrientation::ReaderOrientation(QOrientationSensor *sensor,
     // The member timer belongs to this object and has a name, so tests can
     // check and run it instead of waiting for it.
     debounce.setParent(this);
-    debounce.setObjectName("rrOrientationDebounce");
+    debounce.setObjectName("orientationDebounce");
     debounce.setSingleShot(true);
     debounce.setInterval(250);
     connect(&debounce, &QTimer::timeout, this, [this] { deliver(); });
@@ -90,17 +91,29 @@ ReaderOrientation::~ReaderOrientation()
 
 void ReaderOrientation::configure(const QJsonObject &settings)
 {
-    manualOrientation =
-            validOrientation(settings.value("orientation").toInt(Qt::PortraitOrientation));
+    manualOrientation = validOrientation(settings.value("orientation").toInt());
+    lockedOrientation = sensor
+            ? validOrientation(settings.value("locked_orientation").toInt(), Qt::PrimaryOrientation)
+            : Qt::PrimaryOrientation;
     if (sensor) {
         manualOrientation = orientationAxis(manualOrientation);
     }
     const bool automatic = settings.value("auto_rotate").toBool(false);
-    if (active && !frozen
-        && (!sensor || (!automatic && orientationAxis(currentOrientation) != manualOrientation))) {
-        apply(manualOrientation);
-    }
+    applyConfiguredOrientation(automatic);
     setAutomatic(automatic);
+}
+
+void ReaderOrientation::applyConfiguredOrientation(bool automatic)
+{
+    if (!active || frozen)
+        return;
+    if (locked()) {
+        if (currentOrientation != lockedOrientation)
+            requestTurn(lockedOrientation);
+    } else if (!sensor
+               || (!automatic && orientationAxis(currentOrientation) != manualOrientation)) {
+        requestTurn(manualOrientation);
+    }
 }
 
 void ReaderOrientation::start(Qt::ScreenOrientation orientation)
@@ -149,9 +162,22 @@ void ReaderOrientation::start(Qt::ScreenOrientation orientation)
     }
 #endif
     const auto shown = waking ? currentOrientation : orientation;
-    apply(permits(initial) ? initial : permits(shown) ? shown : manualOrientation);
+    const auto preferred = locked() ? lockedOrientation : manualOrientation;
+    apply(permits(initial) ? initial : permits(shown) ? shown : preferred);
     if (sensor) {
         startSensor();
+    }
+}
+
+void ReaderOrientation::reconcileShown(Qt::ScreenOrientation shown)
+{
+    if (active && !frozen && rotationOwnership && shown != Qt::PrimaryOrientation && !permits(shown)
+        && permits(currentOrientation)) {
+        // Compare the target with the actual screen so a visible reader can
+        // lay out a quarter turn before it replaces the page.
+        const auto target = currentOrientation;
+        currentOrientation = shown;
+        requestTurn(target);
     }
 }
 
@@ -234,14 +260,14 @@ void ReaderOrientation::freeze()
 
 void ReaderOrientation::rotate()
 {
-    if (frozen)
+    if (frozen || locked())
         return;
     setAutomatic(false);
     manualOrientation = currentOrientation == Qt::InvertedLandscapeOrientation
             ? Qt::PortraitOrientation
             : static_cast<Qt::ScreenOrientation>(int(currentOrientation) * 2);
     if (active && !frozen) {
-        apply(manualOrientation);
+        requestTurn(manualOrientation);
     }
 }
 
@@ -250,13 +276,21 @@ bool ReaderOrientation::setAutomatic(bool enabled)
     debounce.stop();
     pending = Qt::PrimaryOrientation;
     automaticRotation = enabled && sensor;
+    if (active && !frozen && sensor && !startSensor())
+        return false;
     if (active && !frozen && sensor) {
-        if (!startSensor()) {
-            return false;
-        }
         follow();
     }
     return !enabled || automaticRotation;
+}
+
+void ReaderOrientation::toggleLock()
+{
+    if (!active || frozen || (!sensor && !locked()))
+        return;
+    lockedOrientation = locked() ? Qt::PrimaryOrientation : currentOrientation;
+    applyConfiguredOrientation(automaticRotation);
+    follow();
 }
 #ifndef KOBALT_NO_SENSORS
 bool ReaderOrientation::startSensor()
@@ -301,9 +335,14 @@ bool ReaderOrientation::filter(QOrientationReading *reading)
 #endif
 bool ReaderOrientation::permits(Qt::ScreenOrientation orientation) const
 {
-    return orientation != Qt::PrimaryOrientation
-            && (automaticRotation || orientation == manualOrientation
-                || (sensor && orientationAxis(orientation) == manualOrientation));
+    if (orientation == Qt::PrimaryOrientation)
+        return false;
+    if (locked())
+        return orientation == lockedOrientation;
+    if (!sensor)
+        return orientation == manualOrientation;
+    return automaticRotation || orientation == manualOrientation
+            || orientationAxis(orientation) == manualOrientation;
 }
 
 void ReaderOrientation::follow()
@@ -324,12 +363,27 @@ void ReaderOrientation::deliver()
         return;
     const auto orientation = pending;
     pending = Qt::PrimaryOrientation;
-    apply(orientation);
+    requestTurn(orientation);
+}
+
+void ReaderOrientation::requestTurn(Qt::ScreenOrientation value)
+{
+    if (!prepareQuarterTurn || orientationAxis(value) == orientationAxis(currentOrientation)) {
+        apply(value);
+        return;
+    }
+    // Compare new sensor readings with the accepted turn while layout runs.
+    currentOrientation = value;
+    prepareQuarterTurn([guard = QPointer<ReaderOrientation>(this), value] {
+        if (guard && guard->active && !guard->frozen && guard->currentOrientation == value)
+            guard->turn(value);
+    });
 }
 
 QJsonObject ReaderOrientation::settings() const
 {
-    return kobalt::qt::object(
-            { { "orientation", int(manualOrientation) }, { "auto_rotate", automaticRotation } });
+    return kobalt::qt::object({ { "orientation", int(manualOrientation) },
+                                { "auto_rotate", automaticRotation },
+                                { "locked_orientation", int(lockedOrientation) } });
 }
 } // namespace kobalt

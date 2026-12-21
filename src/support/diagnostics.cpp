@@ -1,7 +1,7 @@
 #include "build_info.h"
 #include "qt_compat.h"
 #include "diagnostics.h"
-#include "platform/api/diagnostic_system.h"
+#include "diagnostic_system.h"
 #include "crash_context.h"
 #include "main_thread.h"
 #include "strings.h"
@@ -30,17 +30,20 @@
 #include <deque>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 
 namespace kobalt {
 namespace {
 QMutex mutex;
 std::atomic<int> retainedFontBytes{ 0 }, nativeFontBytes{ 0 }, previewBytes{ 0 };
-QString logPath;
+QString logPath, markerPath;
 bool paused = false, detailed = true;
 bool syncing = true;
 std::function<void(const QJsonObject &)> observer;
+bool fileWrites = true;
 DiagnosticSystem diagnosticSystem;
 
 DiagnosticSystem systemProvider()
@@ -72,8 +75,8 @@ struct Entry
     QString path;
     QByteArray event;
     QJsonObject fields;
-    DiagnosticSeverity severity;
-    qint64 monotonic, utc;
+    DiagnosticSeverity severity = DiagnosticSeverity::Activity;
+    qint64 monotonic = 0, utc = 0;
     qint64 boot = -1;
     quintptr thread = 0;
     bool mainThread = false;
@@ -84,10 +87,16 @@ struct Entry
     std::function<void()> sample = {};
 };
 
-// The worker lives until process exit. The fatal handler never accesses it.
+// Keep the queue alive even on exit paths that skip Qt application destruction.
+// The fatal handler never accesses it.
 std::deque<Entry> &queue = *new std::deque<Entry>;
 QWaitCondition &wake = *new QWaitCondition, &idle = *new QWaitCondition;
-bool writerStarted = false, writing = false, forceFlush = false;
+std::thread *writer = nullptr;
+thread_local bool onWriter = false;
+bool stopping = false, writing = false, forceFlush = false;
+bool writerStartDeferred = false;
+int activeOpenings = 0;
+bool openingFinished = false;
 qint64 firstPending = 0, lastInput = 0;
 void addMemory(QJsonObject &fields);
 
@@ -191,29 +200,52 @@ void append(const QString &name, const QByteArray &bytes, bool sync, qint64 file
     takeDescriptorReserve();
 }
 
-void enqueue(Entry entry)
+bool enqueue(Entry entry)
 {
     if (queue.size() >= queueLimit)
-        return;
+        return false;
     if (queue.empty())
         firstPending = monotonicMilliseconds();
     queue.push_back(std::move(entry));
+    return true;
+}
+
+// aboutToQuit handlers still log events. Finish those before Qt tears down
+// the services the writer uses for timestamps and file access.
+void stopWriter()
+{
+    mainthread::blocking("diagnostic-log-flush");
+    QMutexLocker lock(&mutex);
+    stopping = true;
+    forceFlush = true;
+    wake.wakeAll();
+    auto *thread = std::exchange(writer, nullptr);
+    lock.unlock();
+    thread->join();
+    delete thread;
 }
 
 // Called with the mutex held. No formatting, sampling or I/O holds it.
-void startWriter()
+bool startWriter()
 {
-    if (writerStarted)
-        return;
-    writerStarted = true;
-    std::thread([] {
+    if (stopping)
+        return false;
+    if (writer)
+        return true;
+    if (writerStartDeferred)
+        return false;
+    const auto run = [] {
+        onWriter = true;
         QMutexLocker lock(&mutex);
         qint64 lastMemory = 0;
         QString contextPath;
         QJsonObject context;
         for (;;) {
-            while (queue.empty())
+            while (queue.empty()) {
+                if (stopping)
+                    return;
                 wake.wait(&mutex);
+            }
             const auto now = monotonicMilliseconds();
             const bool urgent =
                     detailed || std::any_of(queue.begin(), queue.end(), [](const Entry &entry) {
@@ -221,23 +253,27 @@ void startWriter()
                     });
             const auto quiet = urgent ? quietMilliseconds : routineQuietMilliseconds;
             const auto longest = urgent ? maximumDelay : routineMaximumDelay;
-            const auto delay =
-                    std::min(firstPending + longest, std::max(firstPending, lastInput) + quiet)
-                    - now;
+            // A stalled opening must reach the log even if the user keeps
+            // tapping. Batch bursts of font and progress events together.
+            const auto deadline = activeOpenings
+                    ? firstPending + quietMilliseconds
+                    : std::min(firstPending + longest, std::max(firstPending, lastInput) + quiet);
+            const auto delay = deadline - now;
             const bool sampling = std::any_of(queue.begin(), queue.end(), [](const Entry &entry) {
                 return bool(entry.memorySample) || bool(entry.sample);
             });
-            if (!forceFlush && !sampling && delay > 0) {
+            if (!forceFlush && !openingFinished && !sampling && delay > 0) {
                 wake.wait(&mutex, static_cast<unsigned long>(delay));
                 continue;
             }
             std::deque<Entry> batch;
             batch.swap(queue);
             const bool sync = syncing
-                    && (forceFlush
+                    && (activeOpenings || openingFinished || forceFlush
                         || std::any_of(batch.begin(), batch.end(), [](const Entry &entry) {
                                return entry.severity != DiagnosticSeverity::Activity;
                            }));
+            openingFinished = false;
             const bool sample = now - lastMemory >= 1000;
             const bool writeSample = detailed;
             writing = true;
@@ -331,14 +367,35 @@ void startWriter()
                 idle.wakeAll();
             }
         }
-    }).detach();
+    };
+    try {
+        writer = new std::thread(run);
+    } catch (const std::system_error &) {
+        return false;
+    }
+    qAddPostRoutine(stopWriter);
+    return true;
+}
+
+// The caller holds the queue lock. Leave a rejected callback with its caller
+// so its captures are released after unlocking.
+bool enqueueTask(std::function<void()> &task)
+{
+    const bool queued = enqueue({});
+    if (queued)
+        queue.back().sample.swap(task);
+    if (startWriter())
+        wake.wakeAll();
+    return queued;
 }
 
 bool drain(int milliseconds)
 {
+    if (!startWriter())
+        return false;
     // A queued boundary also syncs bytes from earlier unsynced batches when
     // the queue is empty. All file access remains on the writer thread.
-    if (!logPath.isEmpty()) {
+    if (fileWrites && !logPath.isEmpty()) {
         Entry boundary{ logPath,
                         {},
                         {},
@@ -350,7 +407,6 @@ bool drain(int milliseconds)
         enqueue(std::move(boundary));
     }
     forceFlush = true;
-    startWriter();
     wake.wakeAll();
     QElapsedTimer timer;
     timer.start();
@@ -444,6 +500,24 @@ void setDiagnosticsSync(bool enabled)
     syncing = enabled;
 }
 
+bool setDiagnosticFileWrites(bool enabled)
+{
+    QMutexLocker lock(&mutex);
+    const bool previous = fileWrites;
+    fileWrites = enabled;
+    if (!enabled && !queue.empty()) {
+        forceFlush = true;
+        wake.wakeAll();
+    }
+    return previous;
+}
+
+bool diagnosticWriterIdle()
+{
+    QMutexLocker lock(&mutex);
+    return queue.empty() && !writing;
+}
+
 void setDiagnosticObserver(std::function<void(const QJsonObject &)> value)
 {
     QMutexLocker lock(&mutex);
@@ -473,14 +547,20 @@ void pauseDiagnostics(bool value)
         mainthread::blocking("diagnostic-log-flush");
     QMutexLocker lock(&mutex);
     paused = value;
-    if (value)
-        drain(-1);
+    if (value) {
+        // A failed pre-USB drain must not write to storage during export.
+        writerStartDeferred = !drain(-1);
+    } else if (writerStartDeferred) {
+        writerStartDeferred = false;
+        if (!queue.empty() && startWriter())
+            wake.wakeAll();
+    }
 }
 
 bool diagnosticsActive()
 {
     QMutexLocker lock(&mutex);
-    return !paused && (detailed || bool(observer)) && !logPath.isEmpty();
+    return !stopping && !paused && (detailed || bool(observer)) && !logPath.isEmpty();
 }
 
 bool diagnosticsRequested(const QString &profile)
@@ -522,6 +602,26 @@ void initializeDiagnostics(const QString &directory, bool verbose)
     diagnostic("startup", fields);
 }
 
+OpeningDiagnostics::OpeningDiagnostics()
+{
+    QMutexLocker lock(&mutex);
+    ++activeOpenings;
+    if (!queue.empty())
+        wake.wakeAll();
+}
+
+OpeningDiagnostics::~OpeningDiagnostics()
+{
+    QMutexLocker lock(&mutex);
+    --activeOpenings;
+    // The writer syncs any batch it already took. Request an immediate sync
+    // for the pending batch without keeping forceFlush set during reading.
+    if (!queue.empty()) {
+        openingFinished = true;
+        wake.wakeAll();
+    }
+}
+
 void diagnosticInput()
 {
     QMutexLocker lock(&mutex);
@@ -531,50 +631,123 @@ void diagnosticInput()
 void sampleDiagnosticMemory(std::function<void(QJsonObject)> done)
 {
     QMutexLocker lock(&mutex);
-    if (!done || queue.size() >= queueLimit)
+    if (stopping || !done)
         return;
-    if (queue.empty())
-        firstPending = monotonicMilliseconds();
-    queue.push_front({ {},
-                       {},
-                       {},
-                       DiagnosticSeverity::Activity,
-                       0,
-                       0,
-                       -1,
-                       0,
-                       false,
-                       normalLimit,
-                       false,
-                       1,
-                       std::move(done) });
-    startWriter();
-    wake.wakeAll();
+    if (queue.size() < queueLimit) {
+        if (queue.empty())
+            firstPending = monotonicMilliseconds();
+        queue.emplace_front();
+        queue.front().memorySample.swap(done);
+    }
+    // Keep the owned callback queued if the worker cannot start yet.
+    if (startWriter())
+        wake.wakeAll();
+}
+
+bool diagnosticTask(std::function<void()> task)
+{
+    QMutexLocker lock(&mutex);
+    if (stopping || !task)
+        return false;
+    return enqueueTask(task);
+}
+
+void setDiagnosticsMarker(const QString &profile)
+{
+#ifdef KOBALT_VERBOSE_DIAGNOSTICS
+    Q_UNUSED(profile);
+#else
+    QMutexLocker lock(&mutex);
+    markerPath = profile.isEmpty() ? QString() : profile + "/diagnostics-enabled";
+#endif
+}
+
+QString diagnosticsMarker()
+{
+    QMutexLocker lock(&mutex);
+    return markerPath;
+}
+
+bool detailedDiagnostics()
+{
+    QMutexLocker lock(&mutex);
+    return detailed;
+}
+
+void setDetailedDiagnostics(bool value)
+{
+    QString marker;
+    {
+        QMutexLocker lock(&mutex);
+        detailed = value;
+        marker = markerPath;
+    }
+    if (marker.isEmpty())
+        return;
+    diagnosticTask([marker, value] {
+        if (!value) {
+            QFile::remove(marker);
+            return;
+        }
+        QFile file(marker);
+        if (file.open(QIODevice::WriteOnly))
+            file.close();
+    });
+}
+
+namespace {
+QStringList logGenerations(const QString &log)
+{
+    const QFileInfo info(log);
+    QStringList found;
+    for (const auto &name :
+         QDir(info.absolutePath())
+                 .entryList({ info.fileName(), info.fileName() + ".previous*" }, QDir::Files))
+        found.append(info.absoluteDir().filePath(name));
+    return found;
+}
+} // namespace
+
+void clearDiagnosticLog()
+{
+    const auto log = diagnosticLogPath();
+    if (log.isEmpty())
+        return;
+    diagnosticTask([log] {
+        for (const auto &file : logGenerations(log))
+            QFile::remove(file);
+    });
+}
+
+qint64 diagnosticLogBytes()
+{
+    const auto log = diagnosticLogPath();
+    if (log.isEmpty())
+        return -1;
+    qint64 total = 0;
+    for (const auto &file : logGenerations(log))
+        total += QFileInfo(file).size();
+    return total;
+}
+
+QJsonObject diagnosticStartupFields()
+{
+    const auto system = systemProvider();
+    return system.startup ? system.startup() : QJsonObject();
+}
+
+QString diagnosticLogPath()
+{
+    QMutexLocker lock(&mutex);
+    return logPath;
 }
 
 bool sampleDiagnostics(std::function<void()> sample)
 {
     QMutexLocker lock(&mutex);
-    if (!sample || paused || (!detailed && !observer) || logPath.isEmpty()
-        || queue.size() >= queueLimit)
+    if (stopping || !sample || paused || (!detailed && !observer) || logPath.isEmpty())
         return false;
-    enqueue({ {},
-              {},
-              {},
-              DiagnosticSeverity::Activity,
-              0,
-              0,
-              -1,
-              0,
-              false,
-              normalLimit,
-              false,
-              1,
-              {},
-              std::move(sample) });
-    startWriter();
-    wake.wakeAll();
-    return true;
+    return enqueueTask(sample);
 }
 
 void markMemoryBase()
@@ -631,15 +804,18 @@ void diagnostic(const char *event, QJsonObject fields, DiagnosticSeverity severi
         QMutexLocker lock(&mutex);
         if (diagnosticSystem.bootMilliseconds)
             entry.boot = diagnosticSystem.bootMilliseconds();
-        if (!paused && !logPath.isEmpty()) {
+        // Samples accepted before shutdown can still produce log entries.
+        if ((!stopping || onWriter) && !paused && !logPath.isEmpty()) {
             entry.path = logPath;
             entry.fileLimit = detailed ? verboseLimit : normalLimit;
             entry.keepContext = detailed;
             entry.history = detailed ? verboseHistory : 1;
             notify = observer;
-            enqueue(entry);
-            startWriter();
-            wake.wakeAll();
+            if (fileWrites) {
+                enqueue(entry);
+                if (startWriter())
+                    wake.wakeAll();
+            }
         }
     }
     // Evaluation observes the original fields regardless of disk policy.
@@ -648,7 +824,8 @@ void diagnostic(const char *event, QJsonObject fields, DiagnosticSeverity severi
     errno = savedErrno;
 }
 
-DiagnosticOperation::DiagnosticOperation(const char *name) : operation(name)
+DiagnosticOperation::DiagnosticOperation(const char *name, std::function<bool()> stopped)
+    : operation(name), interrupted(std::move(stopped))
 {
     if (!name || !diagnosticsActive())
         return;
@@ -667,6 +844,7 @@ DiagnosticOperation::~DiagnosticOperation()
     diagnostic("operation-end",
                { { "operation", QString::fromLatin1(operation) },
                  { "operation_id", double(id) },
+                 { "interrupted", interrupted && interrupted() },
                  { "elapsed_ms", elapsed.nsecsElapsed() / 1e6 } },
                false);
 }

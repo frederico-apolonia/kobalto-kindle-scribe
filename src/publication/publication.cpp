@@ -1,4 +1,6 @@
+#include "zip_directory.h"
 #include "support/strings.h"
+#include "support/diagnostics.h"
 #include "publication.h"
 #include "zip_resource.h"
 #include <QXmlStreamReader>
@@ -10,7 +12,7 @@
 #include <QBuffer>
 #include <QUrl>
 #include <QtEndian>
-#include <lvfntman.h>
+#include "font_limits.h"
 #include <zlib.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -87,9 +89,8 @@ bool declaredFontType(const QString &type)
 // Font obfuscation is an EPUB embedding convention, not content encryption.
 // CREngine decodes IDPF and Adobe fonts. Admit only metadata for those paths.
 bool supportedFontMetadata(QIODevice &source, const QMap<QString, qint64> &sizes,
-                           QSet<QString> &skippedFonts)
+                           QSet<QString> &skippedFonts, ZipResourceIndex &index)
 {
-    ZipResourceIndex index;
     auto read = [&](const QString &name, qint64 maximum = 2 * 1024 * 1024) -> QByteArray {
         ZipResource stream;
         if (sizes.value(name, -1) < 0 || sizes.value(name) > maximum
@@ -248,6 +249,7 @@ bool supportedFontMetadata(QIODevice &source, const QMap<QString, qint64> &sizes
         qint64 size;
         bool idpf;
     };
+
     QSet<QString> targets;
     QVector<Font> fonts;
     while (xml.readNextStartElement()) {
@@ -305,7 +307,7 @@ bool supportedFontMetadata(QIODevice &source, const QMap<QString, qint64> &sizes
                      [](const Font &a, const Font &b) { return a.size < b.size; });
     qint64 remainingFontBytes = Publication::maxBytes;
     for (const auto &font : fonts) {
-        if (font.size > LVFontManager::MaxEmbeddedFontBytes || font.size > remainingFontBytes) {
+        if (font.size > maxEmbeddedFontBytes || font.size > remainingFontBytes) {
             // Omit only a declared font that is outside the reading order and
             // navigation. Never expose unverified obfuscated bytes to CREngine.
             const auto id = declaredFonts.value(font.path);
@@ -317,14 +319,42 @@ bool supportedFontMetadata(QIODevice &source, const QMap<QString, qint64> &sizes
         }
         // MIME labels and extensions vary between publishers. Decode a local
         // copy for the renderer's font parser; leave archive resources unchanged.
-        if (!readableFont(read(font.path, LVFontManager::MaxEmbeddedFontBytes),
-                          font.idpf ? idpfKey : adobeKey, font.idpf ? 1040 : 1024))
+        if (!readableFont(read(font.path, maxEmbeddedFontBytes), font.idpf ? idpfKey : adobeKey,
+                          font.idpf ? 1040 : 1024))
             return false;
         remainingFontBytes -= font.size;
     }
     return true;
 }
 } // namespace
+
+QString Publication::packagePath(const QByteArray &container)
+{
+    QXmlStreamReader xml(container);
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.tokenType() == QXmlStreamReader::DTD
+            || xml.tokenType() == QXmlStreamReader::EntityReference)
+            return {};
+        if (xml.isStartElement() && xml.name() == QStringLiteral("rootfile"))
+            return xml.attributes().value("full-path").toString();
+    }
+    return {};
+}
+
+Publication Publication::document(const QString &name, const QByteArray &bytes)
+{
+    Publication publication;
+    publication.names_ << name;
+    publication.sizes_.insert(name, bytes.size());
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    digest.addData(QByteArray("document\0", 9));
+    digest.addData(name.toUtf8());
+    digest.addData(QByteArray(1, '\0'));
+    digest.addData(bytes);
+    publication.fingerprint_ = digest.result().toHex();
+    return publication;
+}
 
 bool Publication::inspect(const QByteArray &source, QString *error, OpeningResult *result)
 {
@@ -341,8 +371,13 @@ bool Publication::inspect(const QByteArray &source, QString *error, OpeningResul
     return inspect(buffer, error, result);
 }
 
-bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *result)
+bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *result,
+                          ZipResourceIndex *index)
 {
+    if (index)
+        *index = {};
+    if (diagnosticsActive())
+        diagnostic("publication-inspect");
     if (result)
         *result = {};
     names_.clear();
@@ -353,46 +388,18 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
     fingerprint_.clear();
     received_ = 0;
     protected_ = false;
+    zip64_ = false;
     const qint64 length = source.size();
-    if (source.isSequential() || length < 22 || length > 1024LL * 1024 * 1024)
+    if (source.isSequential() || length < 22)
         return inspectionFailure(error, result, OpeningFailureKind::Unsupported,
                                  strings::key("error.unsupported_publication_size"));
-    const auto tailStart = qMax(qint64(0), length - 65557);
-    if (!source.seek(tailStart))
-        return inspectionFailure(error, result, OpeningFailureKind::Io,
-                                 strings::key("error.cannot_read_publication_directory"));
-    const auto tail = source.read(length - tailStart);
-    if (tail.size() != length - tailStart)
-        return inspectionFailure(error, result, OpeningFailureKind::Io,
-                                 strings::key("error.incomplete_publication_directory"));
-    auto tail16 = [&](int p) {
-        return qFromLittleEndian<quint16>(reinterpret_cast<const uchar *>(tail.constData() + p));
-    };
-    auto tail32 = [&](int p) {
-        return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(tail.constData() + p));
-    };
-    int end = -1;
-    for (int p = tail.size() - 22; p >= 0; --p)
-        if (tail32(p) == 0x06054b50 && p + 22 + tail16(p + 20) == tail.size()) {
-            end = p;
-            break;
-        }
-    if (end < 0 || tail16(end + 4) || tail16(end + 6) || tail16(end + 8) != tail16(end + 10))
+    zip::Directory contents;
+    if (!zip::readDirectory(source, contents))
         return inspectionFailure(error, result, OpeningFailureKind::Unsupported,
                                  strings::key("error.unsupported_publication_directory"));
-    const int count = tail16(end + 10);
-    const quint32 offset = tail32(end + 16), directorySize = tail32(end + 12);
-    if (!count || count > 4096 || directorySize > 4 * 1024 * 1024
-        || quint64(offset) + directorySize != quint64(tailStart + end))
-        return inspectionFailure(error, result, OpeningFailureKind::Unsupported,
-                                 strings::key("error.unsupported_publication_directory_size"));
-    if (!source.seek(offset))
-        return inspectionFailure(error, result, OpeningFailureKind::Io,
-                                 strings::key("error.unsupported_publication_directory_size"));
-    const auto directory = source.read(directorySize);
-    if (directory.size() != qint64(directorySize))
-        return inspectionFailure(error, result, OpeningFailureKind::Io,
-                                 strings::key("error.incomplete_publication_directory"));
+    zip64_ = contents.zip64;
+    const auto &directory = contents.entries;
+    const int directorySize = directory.size(), count = contents.count;
     auto read16 = [&](int p) {
         return qFromLittleEndian<quint16>(
                 reinterpret_cast<const uchar *>(directory.constData() + p));
@@ -404,6 +411,8 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
     int at = 0;
     QSet<QString> seen;
     quint64 expanded = 0;
+    std::vector<int> offsets;
+    offsets.reserve(count);
     bool unsupportedMetadata = false;
     for (int i = 0; i < count; ++i) {
         if (at > int(directorySize) - 46 || read32(at) != 0x02014b50)
@@ -411,10 +420,13 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
                                      strings::key("error.invalid_publication_directory"));
         const int nameLength = read16(at + 28);
         const quint64 next = quint64(at) + 46 + nameLength + read16(at + 30) + read16(at + 32);
-        if (next > directorySize || read16(at + 34) || read32(at + 20) == 0xffffffffU
-            || read32(at + 24) == 0xffffffffU || read32(at + 42) >= offset)
+        zip::Member member;
+        if (next > quint64(directorySize) || !zip::member(directory, at, member)
+            || member.local >= contents.offset || member.packed > contents.offset - member.local)
             return inspectionFailure(error, result, OpeningFailureKind::InvalidContent,
                                      strings::key("error.unsupported_publication_member"));
+        zip64_ |= read32(at + 20) == 0xffffffff || read32(at + 24) == 0xffffffff
+                || read32(at + 42) == 0xffffffff || read16(at + 34) == 0xffff;
         if (read16(at + 8) & 0x41) {
             protected_ = true;
             return inspectionFailure(error, result, OpeningFailureKind::Protected,
@@ -432,10 +444,10 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
             return inspectionFailure(error, result, OpeningFailureKind::InvalidContent,
                                      strings::key("error.ambiguous_publication_member_path"));
         seen.insert(name);
-        expanded += read32(at + 24);
-        if (expanded > 4ULL * 1024 * 1024 * 1024)
+        if (member.size > 4ULL * 1024 * 1024 * 1024 - expanded)
             return inspectionFailure(error, result, OpeningFailureKind::Unsupported,
                                      strings::key("error.expanded_publication_is_too_large"));
+        expanded += member.size;
         // Kobalt does not open LCP-protected books. Their encryption metadata
         // would reject them below, but that check is about fonts and may change.
         if (name == "META-INF/license.lcpl") {
@@ -449,10 +461,14 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
             unsupportedMetadata = true;
         if (!isDirectory) {
             names_.append(name);
-            sizes_[name] = read32(at + 24);
+            sizes_[name] = member.size;
         }
+        offsets.push_back(at);
         at = int(next);
     }
+    if (!zip64_ && length > 1024LL * 1024 * 1024)
+        return inspectionFailure(error, result, OpeningFailureKind::Unsupported,
+                                 strings::key("error.unsupported_publication_size"));
     if (at != int(directorySize) || !names_.contains("META-INF/container.xml")
         || !names_.contains("mimetype"))
         return inspectionFailure(error, result, OpeningFailureKind::InvalidContent,
@@ -460,7 +476,12 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
     // Scan the whole directory before admitting supported font metadata, so an
     // LCP license or encrypted member is rejected regardless of entry order.
     QSet<QString> skippedFonts;
-    if (unsupportedMetadata && !supportedFontMetadata(source, sizes_, skippedFonts))
+    ZipResourceIndex checked;
+    if ((index || unsupportedMetadata)
+        && !checked.assign(source, contents, std::move(offsets), true))
+        return inspectionFailure(error, result, OpeningFailureKind::Io,
+                                 strings::key("error.cannot_read_the_publication"));
+    if (unsupportedMetadata && !supportedFontMetadata(source, sizes_, skippedFonts, checked))
         return inspectionFailure(
                 error, result, OpeningFailureKind::Unsupported,
                 strings::key("error.this_publication_needs_unsupported_font_or_resource_handling"));
@@ -477,8 +498,10 @@ bool Publication::inspect(QIODevice &source, QString *error, OpeningResult *resu
     u32(size, quint32(quint64(length) >> 32));
     hash.addData(size);
     hash.addData(directory);
-    hash.addData(tail.mid(end));
+    hash.addData(contents.endRecord);
     fingerprint_ = hash.result().toHex();
+    if (index)
+        *index = std::move(checked);
     return true;
 }
 

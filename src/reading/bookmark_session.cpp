@@ -1,7 +1,7 @@
 #include "bookmark_session.h"
 #include "support/save_wait.h"
 #include "reader_session.h"
-#include "appearance_settings.h"
+#include "model/appearance.h"
 #include "support/diagnostics.h"
 #include "storage/profile_database.h"
 #include "support/qt_compat.h"
@@ -20,7 +20,43 @@ QString bookmarkLayoutKey(int pages, const QJsonObject &state, const QSize &page
     layout["pages"] = pages;
     layout["page_width"] = pageArea.width();
     layout["page_height"] = pageArea.height();
+    if (state.contains("book_fraction")) {
+        layout["slice_start"] = state.value("slice_start");
+        layout["rough_pages"] = state.value("rough_pages");
+        if (state.value("columns").toInt() == 2 && state.value("whole_book_ready").toBool())
+            layout["whole_book_ready"] = true;
+    }
     return QString::fromUtf8(QJsonDocument(layout).toJson(QJsonDocument::Compact));
+}
+
+static bool sameBookmarkLayout(const QJsonObject &state, const QJsonObject &previous)
+{
+    // Repeated calls for the same frame share the JSON object's storage.
+    if (state == previous)
+        return true;
+    const bool sliced = state.contains("book_fraction");
+    if (sliced != previous.contains("book_fraction"))
+        return false;
+    if (sliced
+        && (state.value("slice_start") != previous.value("slice_start")
+            || state.value("rough_pages") != previous.value("rough_pages")
+            || (state.value("columns").toInt() == 2
+                && state.value("whole_book_ready").toBool()
+                        != previous.value("whole_book_ready").toBool())))
+        return false;
+    return appearance::same(state, previous);
+}
+
+QString BookmarkLayoutKeyCache::key(int pages, const QJsonObject &state, const QSize &pageArea)
+{
+    if (lastKey.isEmpty() || pages != lastPages || pageArea != lastArea
+        || !sameBookmarkLayout(state, lastState)) {
+        lastPages = pages;
+        lastArea = pageArea;
+        lastKey = bookmarkLayoutKey(pages, state, pageArea);
+    }
+    lastState = state;
+    return lastKey;
 }
 
 BookmarkSession::BookmarkSession(ReaderSession &session, std::function<QString()> layout,
@@ -66,6 +102,19 @@ int BookmarkSession::page(int index) const
     return resolved() ? pages_.value(index, -1) : -1;
 }
 
+int BookmarkSession::bookPage(int index) const
+{
+    if (!resolved() || index < 0 || index >= bookmarks().size())
+        return -1;
+    if (!session.state().contains("book_fraction"))
+        return page(index);
+    if ((!session.state().value("whole_book_ready").toBool()
+         || session.state().value("columns").toInt() != 2)
+        && page(index) >= 0 && page(index) == session.page())
+        return session.state().value("rough_page").toInt(0) - 1;
+    return bookPages_.value(bookmarks()[index].position, -1);
+}
+
 int BookmarkSession::pageOf(const QString &position) const
 {
     const auto &list = bookmarks();
@@ -73,6 +122,16 @@ int BookmarkSession::pageOf(const QString &position) const
         if (list[i].position == position)
             return page(i);
     return -1;
+}
+
+// The images of bookmarked pages are the last decoded images to go. The
+// engine finds them again after each layout change and each edit.
+void BookmarkSession::preferBookmarkedImages()
+{
+    QStringList positions;
+    for (const auto &bookmark : store->bookmarks())
+        positions << bookmark.position;
+    session.keepImagesAt(positions);
 }
 
 bool BookmarkSession::sync()
@@ -86,6 +145,7 @@ bool BookmarkSession::sync()
     // There are no source positions to resolve. Queueing a lookup here leaves
     // the first tap after opening or reflow temporarily unable to add a mark.
     if (store->bookmarks().isEmpty()) {
+        preferBookmarkedImages();
         ++lookupRequest_;
         lookup_.clear();
         layout_ = key;
@@ -102,29 +162,38 @@ bool BookmarkSession::sync()
     QStringList positions;
     for (const auto &bookmark : store->bookmarks())
         positions << bookmark.position;
+    preferBookmarkedImages();
     QPointer<BookmarkSession> guard(this);
-    session.bookmarkPages(positions,
-                          [guard, key, revision, request, positions,
-                           generation = generation](QVector<int> pages) {
-                              if (!guard || guard->lookupRequest_ != request)
-                                  return;
-                              guard->lookup_.clear();
-                              // An empty answer for a non-empty list means the layout changed
-                              // meanwhile. A changed list or window layout needs a new lookup too.
-                              if (pages.size() != positions.size()
-                                  || guard->generation != generation || guard->layout() != key
-                                  || guard->session.layoutRevision() != revision) {
-                                  if (guard->changed)
-                                      guard->changed();
-                                  return;
-                              }
-                              guard->layout_ = key;
-                              guard->layoutRevision_ = revision;
-                              guard->pages_ = pages;
-                              guard->merge();
-                              if (guard && guard->changed)
-                                  guard->changed();
-                          });
+    session.bookmarkLocations(
+            positions,
+            [guard, key, revision, request, positions,
+             generation = generation](BookmarkLocations locations) {
+                const auto &pages = locations.pages;
+                if (!guard || guard->lookupRequest_ != request)
+                    return;
+                guard->lookup_.clear();
+                // An empty answer for a non-empty list means the layout changed
+                // meanwhile. A changed list or window layout needs a new lookup too.
+                if (pages.size() != positions.size() || guard->generation != generation
+                    || guard->layout() != key || guard->session.layoutRevision() != revision) {
+                    if (guard->changed)
+                        guard->changed();
+                    return;
+                }
+                guard->layout_ = key;
+                guard->layoutRevision_ = revision;
+                guard->pages_ = pages;
+                guard->bookPages_.clear();
+                guard->printedPages_.clear();
+                for (int i = 0; i < positions.size(); ++i) {
+                    guard->bookPages_.insert(positions[i], locations.bookPages.value(i, -1));
+                    guard->printedPages_.insert(positions[i], locations.printedPages.value(i));
+                }
+                guard->merge();
+                if (guard && guard->changed)
+                    guard->changed();
+            },
+            false, false);
     return false;
 }
 
@@ -142,17 +211,18 @@ void BookmarkSession::merge()
             shared.append(it.key());
     if (shared.isEmpty())
         return;
-    auto summaries = std::make_shared<QMap<int, QPair<QString, QString>>>();
+
+    auto summaries = std::make_shared<QMap<int, PageSummary>>();
     auto remaining = std::make_shared<int>(shared.size());
     const auto key = layout_;
     const auto revision = layoutRevision_;
     QPointer<BookmarkSession> guard(this);
     for (int p : shared) {
         session.pageSummary(
-                p, [guard, p, key, revision, summaries, remaining](QString start, QString excerpt) {
+                p, [guard, p, key, revision, summaries, remaining](PageSummary summary) {
                     if (!guard)
                         return;
-                    (*summaries)[p] = { start, excerpt };
+                    (*summaries)[p] = std::move(summary);
                     // A layout change drops the merge; the next lookup merges again.
                     // A list edit does not: the merge below reads the current list and
                     // its pages, and the summaries still describe this layout.
@@ -161,7 +231,7 @@ void BookmarkSession::merge()
                         return;
                     // An unavailable source cannot supply a replacement bookmark.
                     for (auto it = summaries->begin(); it != summaries->end(); ++it) {
-                        if (!it.value().first.isEmpty())
+                        if (!it.value().start.isEmpty())
                             continue;
                         guard->layout_.clear();
                         if (guard->changed)
@@ -169,9 +239,15 @@ void BookmarkSession::merge()
                         return;
                     }
                     QMap<QString, int> pageOf;
+                    QMap<int, int> bookPageOf;
                     const auto &list = guard->store->bookmarks();
-                    for (int i = 0; i < list.size() && i < guard->pages_.size(); ++i)
-                        pageOf[list[i].position] = guard->pages_[i];
+                    for (int i = 0; i < list.size() && i < guard->pages_.size(); ++i) {
+                        const int page = guard->pages_[i];
+                        pageOf[list[i].position] = page;
+                        const int bookPage = guard->bookPage(i);
+                        if (page >= 0 && bookPage >= 0)
+                            bookPageOf.insert(page, bookPage);
+                    }
                     // The list can have changed since the merge started. Every group in
                     // it must have a summary; otherwise look the pages up again.
                     QMap<int, int> current;
@@ -186,19 +262,18 @@ void BookmarkSession::merge()
                             return;
                         }
                     }
-                    auto &session = guard->session;
+                    for (auto it = summaries->begin(); it != summaries->end(); ++it)
+                        if (it.value().bookPage >= 0)
+                            bookPageOf.insert(it.key(), it.value().bookPage);
                     const auto previous = guard->store->bookmarks();
                     const bool merged = guard->store->merge(
                             [&pageOf](const QString &position) {
                                 return pageOf.value(position, -1);
                             },
-                            [&session, summaries](int page, const QDateTime &created) {
-                                QString chapter;
-                                for (const auto &link : session.chapters())
-                                    if (link.page >= 0 && link.page <= page)
-                                        chapter = link.title;
+                            [summaries](int page, const QDateTime &created) {
                                 const auto summary = summaries->value(page);
-                                return Bookmark{ summary.first, chapter, summary.second, created };
+                                return Bookmark{ summary.start, summary.chapter, summary.excerpt,
+                                                 created };
                             });
                     if (!merged)
                         return;
@@ -206,8 +281,11 @@ void BookmarkSession::merge()
                     guard->store->setBookmarks(previous);
                     // Each replacement starts on a known page. Keep that pairing rather
                     // than resolving the shorter list again after every merge.
-                    for (auto it = summaries->begin(); it != summaries->end(); ++it)
-                        pageOf.insert(it.value().first, it.key());
+                    for (auto it = summaries->begin(); it != summaries->end(); ++it) {
+                        pageOf.insert(it.value().start, it.key());
+                        guard->printedPages_.insert(it.value().start, it.value().printedPage);
+                        guard->bookPages_.insert(it.value().start, bookPageOf.value(it.key(), -1));
+                    }
                     QVector<int> mergedPages;
                     for (const auto &bookmark : mergedBookmarks)
                         mergedPages.append(pageOf.value(bookmark.position, -1));
@@ -246,8 +324,16 @@ bool BookmarkSession::save(QVector<Bookmark> bookmarks, QVector<int> pages, cons
         for (int i = 0; i < previous.size(); ++i)
             restore.insert(previous[i].position, pages_[i]);
     store->setBookmarks(bookmarks);
+    preferBookmarkedImages();
     ++generation;
     pages_ = std::move(pages);
+    // Retain old display labels for a failed-save rollback, with a bound
+    // for repeated edits in one slice. Clearing the layout forces a lookup.
+    if (bookPages_.size() > 2 * BookmarkStore::maxBookmarks) {
+        bookPages_.clear();
+        printedPages_.clear();
+        layout_.clear();
+    }
     if (!writer) {
         writer = std::make_unique<storage::RecordWriter>();
         saver = std::make_shared<BookmarkStore>(*store);
@@ -318,6 +404,7 @@ void BookmarkSession::finishSave(quint64 id, bool ok, const QString &error, quin
         }
     }
     store->setBookmarks(saved);
+    preferBookmarkedImages();
     ++generation;
     if (pages.size() == saved.size()) {
         pages_ = std::move(pages);
@@ -425,41 +512,70 @@ BookmarkSession::Toggle BookmarkSession::toggle(int current)
         return Toggle::Adding;
     adding.insert(current);
     const auto key = layout();
+    const auto revision = session.layoutRevision();
+    const auto state = session.state();
+    const bool fast = state.contains("book_fraction");
+    const auto slice = state.value("slice_start");
+    const auto shown = session.pageStart();
     QPointer<BookmarkSession> guard(this);
     // The reply appends to the current list, so an edit of the list meanwhile
     // does not matter. A layout change or page turn does.
-    session.pageSummary(current, [guard, current, key](QString start, QString excerpt) {
-        if (!guard)
-            return;
-        guard->adding.remove(current);
-        if (guard->pages_.contains(current))
-            return;
-        if (start.isEmpty() || guard->layout() != key || guard->session.page() != current) {
-            diagnostic("bookmark-toggle-refused",
-                       { { "start_empty", start.isEmpty() },
-                         { "layout_changed", guard->layout() != key },
-                         { "page_changed", guard->session.page() != current } },
-                       false);
-            return;
-        }
-        auto list = guard->store->bookmarks();
-        list.append(
-                { start, guard->session.chapterTitle(), excerpt, QDateTime::currentDateTimeUtc() });
-        // Known pages always pair with the list. When a merge or new lookup
-        // has made them unknown meanwhile, the next lookup finds this page too.
-        const bool known = guard->resolved();
-        auto pages = guard->pages_;
-        if (known)
-            pages.append(current);
-        else
-            pages.clear();
-        if (!guard->save(list, pages, "added"))
-            return;
-        if (guard->added)
-            guard->added();
-        if (!known && guard && guard->changed)
-            guard->changed();
-    });
+    session.pageSummary(
+            current,
+            [guard, current, key, revision, fast, slice, shown](const PageSummary &summary) {
+                if (!guard)
+                    return;
+                guard->adding.remove(current);
+                // An estimate update changes displayed page numbers, not this slice's text.
+                const bool layoutChanged = fast ? guard->session.layoutRevision() != revision
+                                || guard->session.state().value("slice_start") != slice
+                                                : guard->layout() != key;
+                // Idle time can lay out the next slice meanwhile. The page
+                // then has another index but shows the same text.
+                const bool pageChanged = guard->session.page() != current;
+                const bool switched =
+                        layoutChanged && guard->session.pageStart() == shown && !shown.isEmpty();
+                // After a switch, pages_ still holds the pages of the old
+                // slice. The check for a mark at this start below covers it.
+                if (!switched && guard->pages_.contains(current))
+                    return;
+                if (summary.start.isEmpty() || ((layoutChanged || pageChanged) && !switched)) {
+                    diagnostic("bookmark-toggle-refused",
+                               { { "start_empty", summary.start.isEmpty() },
+                                 { "layout_changed", layoutChanged },
+                                 { "page_changed", pageChanged } },
+                               false);
+                    return;
+                }
+                auto list = guard->store->bookmarks();
+                // Until the new layout is resolved, a mark at this start is
+                // not in pages_.
+                for (const auto &mark : list)
+                    if (mark.position == summary.start)
+                        return;
+                list.append({ summary.start, summary.chapter, summary.excerpt,
+                              guard->utcNow ? guard->utcNow() : QDateTime::currentDateTimeUtc() });
+                // Known pages always pair with the list. When a merge or new lookup
+                // has made them unknown meanwhile, the next lookup finds this page too.
+                const bool known = guard->resolved();
+                auto pages = guard->pages_;
+                if (known)
+                    pages.append(guard->session.page());
+                else
+                    pages.clear();
+                const auto state = guard->session.state();
+                const int bookPage = summary.bookPage >= 0 ? summary.bookPage
+                        : state.contains("book_fraction")  ? state.value("rough_page").toInt(0) - 1
+                                                           : guard->session.page();
+                guard->printedPages_.insert(summary.start, summary.printedPage);
+                guard->bookPages_.insert(summary.start, bookPage);
+                if (!guard->save(list, pages, "added"))
+                    return;
+                if (guard->added)
+                    guard->added();
+                if (!known && guard && guard->changed)
+                    guard->changed();
+            });
     return Toggle::Adding;
 }
 } // namespace kobalt

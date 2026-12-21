@@ -1,0 +1,60 @@
+# Parsed-book compatibility is explicit, not a fingerprint of build inputs.
+# Retain the beta 7 policy token so compatible updates can reuse its caches.
+# Change only the affected parser's format in document_cache.h.
+set(layout_policy "849b421de582bf6b89f84263eab8e27dabd97cc0a8cfc807504f170a6ac35b2a")
+
+# Increment for layout/metrics changes not covered by CREngine's formatting
+# version. Figure keep-together defaults require repagination, not reparsing.
+# Version 5: repaginate caches that may contain another book's publisher-font metrics.
+# Version 6: repaginate page notes with percent-encoded fragment links.
+# Version 7: select normal shaping for small documents and chapter slices.
+# Version 8: restore the paragraph's float geometry when painting saved layouts.
+# Version 9: repaginate books shaped with overlapping Latin glyph-cache slots or stale font axes.
+# Version 10: repaginate chapter slices with corrected breaks after tables.
+# Version 11: repaginate text using the selected font's small caps.
+# Version 12: repaginate small caps for scripts without native substitutions.
+# Version 13: record forced page endings for chapter alignment in two-column layouts.
+# Version 14: size single flex items to their content.
+# Version 15: column alignment and inline flex sizing.
+# Version 16: correct constrained flex rows and intrinsic inline flex sizing.
+# Version 17: rebuild layouts that resumed with another publication’s language.
+# Version 18: repaginate flex rows with horizontal item margins.
+# Version 19: repaginate block flex rows with percentage item width limits.
+# Version 20: repaginate flex rows with horizontal auto margins.
+# Version 21: repaginate emergency Thai line wraps around attached vowels and marks.
+# Version 22: native small caps for all-small-caps without c2sc, and Croatian hyphen line breaks.
+# Version 23: repaginate tall inline boxes and table rows at line boundaries.
+# Version 24: repaginate with regular weights for light text in substitute fonts and for light weight normalization.
+# Version 25: repaginate with the updated NV Garamond metrics.
+# Version 26: repaginate after the engine fixes for writing mode across page breaks, shaping state
+# and stale metrics in font fallback, the style of the final element at a node-part boundary,
+# footnotes in expanded full-page tables and the legacy HTML font size clamp.
+# Version 27: repaginate oversized keep-together groups with widow and orphan protection.
+# Version 28: keep full-size metrics for uncased letters in synthetic small caps.
+# Version 29: repaginate chapter slices whose start or end differed from the whole book: after an empty
+# block or a tall heading, at the end of a table row, or in a block kept with the next.
+# Version 30: a line taller than the page loses leading to fit, a space after an emergency line
+# break stays on the line before, and pages of only a margin or padding can be left out.
+# Version 31: chapter slices can end at a paragraph whose source starts with white space.
+# Version 32: preserve the part of a chapter-start margin occupied by a float.
+# Version 33: break table rows taller than a page between lines when page notes are off.
+# Version 34: add the wrapper margin rule to book normalization.
+# Version 35: keep footnotes deferred past the last line of the book.
+# Version 36: keep the writing mode on pages of continued footnotes.
+# Version 37: rebuild page spacing maps for centered paragraphs and chapter spacers.
+# Version 38: keep non-linear sections with nested footnote asides in one flow and adjacent non-linear spine items separate.
+# Version 39: include lists and block quotes in Gutenberg page notes.
+# Version 40: rebuild page spacing maps for floated opening letters in spans.
+# Version 41: repaginate drop caps with the selected reading font.
+# Version 42: repaginate tall table rows with staggered lines.
+set(rendering_version 42)
+file(GLOB cache_patterns CONFIGURE_DEPENDS
+    "${KOBALT_ROOT}/assets/hyph/*.pattern" "${KOBALT_ROOT}/assets/hyph/*.khg")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${cache_patterns})
+set(cache_hashes "${rendering_version};")
+foreach(input IN LISTS cache_patterns)
+    file(SHA256 "${input}" digest)
+    file(RELATIVE_PATH name "${KOBALT_ROOT}" "${input}")
+    string(APPEND cache_hashes "${name}:${digest};")
+endforeach()
+string(SHA256 rendering_policy "${cache_hashes}")

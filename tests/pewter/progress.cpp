@@ -1,9 +1,13 @@
 #include "nickel.h"
-#include "platforms/kobo/common/native_progress.h"
+#include "hosts/kobo/common/native_progress.h"
 #include "reading/reading_bridge.h"
+#include "storage/record_writer.h"
 #include "support/main_thread.h"
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
 #include <QRegularExpression>
+#include <QSemaphore>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <cmath>
@@ -23,7 +27,7 @@ using kobalt::ReadingProgress;
 
 constexpr bool firmware4 = QT_VERSION < QT_VERSION_CHECK(6, 0, 0);
 const QString book = QStringLiteral("file:///mnt/onboard/pewter.kepub.epub");
-const QString chapterRow = book + QStringLiteral("!OEBPS!chapter2.xhtml");
+const QString chapterRow = book.mid(7) + QStringLiteral("!OEBPS!chapter2.xhtml");
 const QString openedAt = QStringLiteral("2026-01-02T03:04:05Z");
 // Kobalt's position: chapter file, element and character offset. Firmware 4
 // stores the element only; firmware 5 and 6 keep the offset.
@@ -76,6 +80,27 @@ ReadingProgress current(const NativeProgress &progress)
     return value;
 }
 
+// Reading the committed row keeps both forms of a Kobo Stack position.
+void readKoboStackPosition(NativeProgress &progress)
+{
+    const auto original = current(progress);
+    QSqlQuery query(pewter::database());
+    require(query.prepare("UPDATE content SET ChapterIDBookmarked = ? WHERE ContentID = ?"),
+            "prepare a change to the committed bookmark");
+    const auto setBookmark = [&](const QString &location) {
+        query.bindValue(0, location);
+        query.bindValue(1, book);
+        require(query.exec(), "set the committed bookmark");
+    };
+    const QString cfi = QStringLiteral("epubcfi(/6/4[item2]!/4/2/1:7)");
+    for (const auto &location : { cfi, QStringLiteral("OEBPS/chapter2.xhtml^^") + cfi }) {
+        setBookmark(location);
+        requireSame(current(progress).location, location,
+                    "the adapter keeps the synced CFI intact");
+    }
+    setBookmark(original.location);
+}
+
 bool write(NativeProgress &progress, const QString &location, double percent, bool finished,
            QString *error, ReadingProgress *verified = nullptr, NativeSaveResult *outcome = nullptr)
 {
@@ -92,6 +117,112 @@ bool write(NativeProgress &progress, const QString &location, double percent, bo
     if (verified && result.saved())
         *verified = result.baseline();
     return result.saved();
+}
+
+void requestStoreBookmark()
+{
+    const QString id = QStringLiteral("pewter-sync-book");
+    auto row = pewter::row(book);
+    row["ContentID"] = id;
+    pewter::addContent(row);
+    NativeProgress progress(id);
+    const auto saved = current(progress);
+    row["ChapterIDBookmarked"] = storedPosition;
+    row["DateLastRead"] = QStringLiteral("2026-02-02T03:04:05Z");
+    ReadingProgress reply;
+    auto receive = [&](const ReadingProgress &value) { reply = value; };
+    pewter::options().syncEligible = false;
+    progress.requestBookmark(receive);
+    require(!pewter::find("SyncManagerBase::getBookmark"), "Nickel can refuse a bookmark request");
+    pewter::options().syncEligible = true;
+    progress.requestBookmark(receive);
+    progress.requestBookmark(receive);
+    require(pewter::callNames().count("SyncManagerBase::getBookmark") == 2,
+            "opening and waking each request a bookmark");
+    pewter::deliverBookmark(pewter::row(book));
+    require(!reply.valid, "a different book's reply reached the reader");
+    pewter::deliverBookmark(pewter::row(id));
+    require(reply == saved, "the opening reply did not reach the reader");
+    pewter::deliverBookmark(row);
+    require(reply.valid && reply.book == id && reply.modified > saved.modified
+                    && reply.location == storedPosition && current(progress) == saved,
+            "a delayed opening reply consumed the newer wake reply or changed the saved row");
+}
+
+void writeStoreChapter()
+{
+    const QString storeBook = QStringLiteral("pewter-store-book");
+    auto volume = pewter::row(book);
+    volume["ContentID"] = storeBook;
+    pewter::addContent(volume);
+    const auto id = storeBook + QStringLiteral("!!OEBPS/chapter2.xhtml");
+    pewter::addContent({ { "ContentID", id }, { "ContentType", 9 }, { "BookID", storeBook } });
+    NativeProgress progress(storeBook, true);
+    progress.setPackagePath(QStringLiteral("package.opf"));
+    QString error;
+    require(write(progress, position, 15, false, &error), qPrintable(error));
+    requireSame(pewter::row(id).value("___PercentRead").toInt(), 55,
+                "a store book with a root OPF uses its volume ID and an empty folder");
+
+    const auto absent = QStringLiteral("OEBPS/absent.xhtml");
+    require(write(progress, absent, 16, false, &error), qPrintable(error));
+    require(!pewter::find("ShortcoverManager::updatePercentRead"),
+            "a missing chapter still saves the book");
+    pewter::addContent({ { "ContentID", storeBook + "!!" + absent },
+                         { "ContentType", 9 },
+                         { "BookID", book } });
+    require(write(progress, absent, 17, false, &error), qPrintable(error));
+    require(!pewter::find("ShortcoverManager::updatePercentRead"),
+            "an exact chapter ID owned by a different book is never updated");
+}
+
+void writeStackPosition(NativeProgress &progress)
+{
+    if (firmware4)
+        return;
+    const QString first = "OEBPS/chapter2.xhtml^^epubcfi(/6/4[item2]!/4/2/1:7)";
+    const QString moved = "OEBPS/chapter2.xhtml^^epubcfi(/6/4[item2]!/4/2/1:21)";
+    QSqlQuery query(pewter::database());
+    query.prepare(
+            "UPDATE content SET ChapterIDBookmarked=?, ReadStatus=1, ___PercentRead=25, ReadStateSynced=1 WHERE ContentID=?");
+    query.addBindValue(first);
+    query.addBindValue(book);
+    require(query.exec(), "seed a synced Stack bookmark");
+    {
+        kobalt::mainthread::AllowBlocking allow("pewter: open a synced Stack book");
+        require(progress.markReading(), "open a synced Stack book");
+        require(pewter::row(book).value("ReadStateSynced").toBool(),
+                "opening keeps the Stack sync flag");
+    }
+    QString error;
+    for (const auto &location : { first, QString(), QString("OEBPS/chapter2.xhtml"),
+                                  QString("epubcfi(/6/4!/4/2/1:21)") }) {
+        require(write(progress, location, 23, false, &error), qPrintable(error));
+        const auto row = pewter::row(book);
+        requireSame(row.value("ChapterIDBookmarked"), first, "keep the synced CFI");
+        requireSame(row.value("___PercentRead").toInt(), 25, "keep its synced percentage");
+        require(row.value("ReadStateSynced").toBool()
+                        && !pewter::find("BookmarkSyncManager::sendBookmark"),
+                "an unchanged or unmappable Stack position stays synced");
+    }
+    require(write(progress, {}, 100, true, &error), qPrintable(error));
+    requireSame(current(progress).status, 1, "an unmapped finish keeps the native reading status");
+    requireSame(pewter::row(book).value("___PercentRead").toInt(), 25,
+                "an unmapped finish keeps the percentage");
+    require(write(progress, moved, 32, false, &error), qPrintable(error));
+    requireSame(current(progress).location, moved, "persist the complete new Stack bookmark");
+    require(pewter::find("BookmarkSyncManager::sendBookmark"), "request upload after moving");
+    query.bindValue(0, "#");
+    require(query.exec(), "seed a cloud book without an existing CFI");
+    NativeProgress cloud(book, true);
+    require(write(cloud, {}, 100, true, &error), qPrintable(error));
+    const auto row = pewter::row(book);
+    requireSame(row.value("ChapterIDBookmarked"), "#", "preserve an unmapped cloud bookmark");
+    requireSame(row.value("ReadStatus").toInt(), 1, "preserve its native status");
+    requireSame(row.value("___PercentRead").toInt(), 25, "preserve its native percentage");
+    require(row.value("ReadStateSynced").toBool()
+                    && !pewter::find("BookmarkSyncManager::sendBookmark"),
+            "an unmapped cloud finish stays synced");
 }
 
 int indexOf(const QByteArray &name)
@@ -113,6 +244,14 @@ QList<QByteArray> boundaries()
         if (names.contains(name))
             result.append(name);
     return result;
+}
+
+// Kobalt Library requests screen refreshes through the display hooks.
+// This test never installs hooks.
+extern "C" void *nh_dlhook(void *, const char *, void *)
+{
+    require(false, "the progress test attempted to install a loader hook");
+    return nullptr;
 }
 
 void requireMainThread()
@@ -150,9 +289,32 @@ void markReading(NativeProgress &progress)
                 "opening sets the status fields of Nickel's updateReadingStatus only");
     requireSame(pewter::find("DatabaseAdapter::endTransaction")->arguments.value("commit"), true,
                 "opening commits the status");
+    require(!pewter::find("Repository::refreshCache"),
+            "opening leaves Nickel's Volume cache to updateFields instead of reloading it");
     require(!pewter::row(book).value("ReadStateSynced").toBool(),
             "opening marks the reading state for upload");
     requireSame(pewter::row(book).value("DateLastRead"), openedAt, "opening keeps DateLastRead");
+    {
+        kobalt::mainthread::AllowBlocking allow("pewter: the book opens before input");
+        pewter::clearCalls();
+        require(progress.markReading(), "reopen a book already marked as reading");
+        requireNames(boundaries(),
+                     (QList<QByteArray>{ "DatabaseAdapter::beginTransaction",
+                                         "DatabaseAdapter::endTransaction" }),
+                     "a matching row needs no Volume update");
+        requireSame(pewter::find("DatabaseAdapter::endTransaction")->arguments.value("commit"),
+                    true, "the read-only opening transaction commits");
+        for (const auto &field : { "HideFromHomePage", "ReadStateSynced", "FirstTimeReading" }) {
+            QSqlQuery query(pewter::database());
+            query.prepare(QStringLiteral("UPDATE content SET %1=1 WHERE ContentID=?").arg(field));
+            query.addBindValue(book);
+            require(query.exec(), "change a status flag before reopening");
+            pewter::clearCalls();
+            require(progress.markReading() && pewter::find("VolumeManager::updateFields")
+                            && !pewter::row(book).value(field).toBool(),
+                    "a changed status flag still needs a Volume update");
+        }
+    }
     requireMainThread();
 }
 
@@ -439,6 +601,30 @@ void recoverStaleCache(NativeProgress &progress)
     pewter::options().refreshClearsCache = true;
 }
 
+// The opening read counts as the first progress check. A failed one leaves
+// the check pending, so the reader reads the row again.
+void readAtOpening()
+{
+    {
+        NativeProgress opening(book);
+        const auto row = opening.readOpening();
+        require(row.valid && row.book == book, "the opening reads the stored progress");
+        require(!opening.takeChange(),
+                "a successful opening read leaves no progress check pending");
+    }
+    {
+        NativeProgress opening(book);
+        QSqlQuery writer(pewter::database());
+        require(writer.exec("BEGIN EXCLUSIVE"), "hold the fake Nickel database");
+        QString error;
+        const auto row = opening.readOpening(&error);
+        require(writer.exec("ROLLBACK"), "release the fake Nickel database");
+        require(!row.valid && !error.isEmpty(), "a locked database fails the opening read");
+        require(opening.takeChange(), "a failed opening read leaves the first check pending");
+    }
+    requireMainThread();
+}
+
 void markRecent(NativeProgress &progress)
 {
     pewter::clearCalls();
@@ -462,8 +648,66 @@ int main(int argc, char **argv)
     require(directory.isValid(), "a scratch directory for KoboReader.sqlite");
     pewter::start(directory.path());
     addBook();
+    requestStoreBookmark();
     require(NativeProgress::available(), "the adapter resolves every Nickel function it requires");
+    const auto syncing = NativeProgress::syncQuery();
+    require(syncing && !syncing(), "the adapter can read an idle sync manager");
+    pewter::options().syncing = true;
+    require(syncing(), "the adapter observes an active sync");
+    pewter::options().syncing = false;
+    require(!syncing(), "the adapter observes the end of sync");
+    readAtOpening();
     NativeProgress progress(book);
+    progress.setPackagePath(QStringLiteral("OEBPS/content.opf"));
+    {
+        QSqlQuery writer(pewter::database());
+        require(writer.exec("BEGIN EXCLUSIVE"), "hold the fake Nickel database");
+        ReadingProgress result;
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, SIGNAL(timeout()), &loop, SLOT(quit()));
+        progress.changeAvailable = [&loop] { loop.quit(); };
+        auto awaitPoll = [&] {
+            timeout.start(5000);
+            loop.exec();
+            require(timeout.isActive(), "the worker delivered the progress query");
+            timeout.stop();
+            return progress.poll(false, result);
+        };
+        require(!progress.poll(true, result), "interactive progress query returns pending");
+        require(awaitPoll() && !result.valid, "a locked database reports an unavailable position");
+        // Queue the next poll behind a held worker job. The interface must
+        // release its transaction while the poll is still pending, even if
+        // SQLite would return busy before a zero-delay GUI timer could fire.
+        QSemaphore entered, release;
+        kobalt::storage::RecordWriter blocker;
+        require(blocker.tryPost([&] {
+            entered.release();
+            return release.tryAcquire(1, 5000);
+        }),
+                "hold the progress worker");
+        require(entered.tryAcquire(1, 5000), "progress worker is held");
+        require(!progress.poll(true, result), "a queued progress query returns pending");
+        require(writer.exec("ROLLBACK"),
+                "release the fake Nickel database while the poll is pending");
+        release.release();
+        require(awaitPoll() && result.valid && result.book == book,
+                "the pending poll reads the book after the interface releases the lock");
+        require(!progress.poll(false, result), "each completed poll is collected once");
+
+        progress.takeChange();
+        require(!progress.poll(true, result), "start a poll before the lifecycle read");
+        current(progress);
+        timeout.start(5000);
+        loop.exec();
+        require(timeout.isActive() && !progress.poll(false, result) && progress.takeChange(),
+                "a newer lifecycle read supersedes the in-flight poll and requests a fresh check");
+        timeout.stop();
+        progress.changeAvailable = {};
+        requireMainThread();
+    }
+    readKoboStackPosition(progress);
     markReading(progress);
     recoverStaleCache(progress);
     writePartway(progress);
@@ -472,7 +716,10 @@ int main(int argc, char **argv)
     writeTimeOnly(progress);
     refuseUnmappedTolinoPosition(progress);
     refuseFailures(progress);
+    writeStackPosition(progress);
     markRecent(progress);
+    if (firmware4)
+        writeStoreChapter();
     std::printf("pewter progress checks passed (Qt %s)\n", qVersion());
     return 0;
 }

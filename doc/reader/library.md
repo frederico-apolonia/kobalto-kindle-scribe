@@ -1,27 +1,127 @@
 # Library
 
-The library is the starting screen on Android and in the desktop app. It shows books in the folders the user adds and books opened individually, including external Open With requests. Closing a book returns to the library. There is no separate intro screen. Kobo has no library; Nickel shows the books there.
+The library is the starting screen on Android and in the desktop app.
 
-On first use, the library header stays visible above a compact empty state with Open a single book and Choose folder. Sorting, view choices and paging stay hidden until books or a folder are added. On Android, Choose folder opens the system folder picker. Kobalt keeps read access to the folder after restarts and reads its books in place, including subfolders. Hidden folders and files are skipped. Opening a library book copies only that book into a cache in app-private storage; the copy of the previous book is deleted. On the Mac, File → Add Library Folder also adds a folder. The Folders screen pages long folder lists and the controls below them. Its arrows and hardware page buttons wrap between pages.
+## Recent books
 
-The header shows Library and the number of books, with Search and More cells. The Library is the root screen and has no Back cell. Below it, the sort caption opens the sort and filter choices, and three cells switch between the views: Home, List and Cover grid. The view is one setting for the whole library, and Cover grid is the default. The sort applies to List and Cover grid; on Home the caption reads Now reading and opens nothing. Views show pages, not a scrolling list. A centered card taller than the screen, as on a phone in landscape, keeps its first row and its buttons and pages the rows between them. The pager turns them, and a horizontal swipe or a hardware page button does the same.
+When the reader supports book switching, the reading menu always shows **Recent books**, even with no previous books. Tap the books button to see recent covers and titles. The panel shows as many books as fit in one row. Wider screens show more books. Dotted outlines mark unused spaces. If no other books are available, the panel shows a message instead. Tap a cover to resume that book. To close the panel, tap the books button again or tap outside the panel.
+
+After the first page appears, Kobalt prepares one row of titles and covers in the background. If you open the panel during the check, it shows the results as soon as the check finishes. Kobalt keeps local titles and covers in memory while the book stays open.
+
+Kobalt refreshes the list after a Library change or a removal. On Kobo, a sync or USB storage change also refreshes the list from My Books the next time you open the panel. Kobalt checks document provider access each time you open the panel.
+
+Press and hold a cover and choose **Remove** to remove a book from Recent books. This does not delete the file, change the Library order or reset your reading position. Opening the book again adds it back.
+
+When you open a book from My Books on Kobo or Tolino, Recent books uses Nickel’s reading history. It lists EPUB and KEPUB books, including books you read with the built-in reader. It skips the current book, previews, unavailable files and Adobe-protected books. Removing a book from the panel leaves My Books unchanged.
+
+On Kobo, a lock marks a downloaded Kobo-protected book that needs the built-in reader. Tap its cover to open it in Nickel for this reading session. Your default reader stays the same. Kobalt checks the selection before it closes your book. If the check fails or you cancel the save, you keep reading the current page. Nickel can still ask you to confirm access.
+
+On PocketBook, open a book in Kobalt from Home or the PocketBook Library. Recent books uses the active PocketBook profile. It lists available EPUB and EPUB3 files in reading order, newest first. It skips the current book and hidden books. Kobalt uses PocketBook’s thumbnail when available. Otherwise, it shows the title on a plain cover without opening the EPUB. Removing a book from the panel leaves PocketBook’s history unchanged.
+
+When you use Kobalt’s Library, the panel lists the most recently opened books in that Library, newest first. It skips the current book, hidden books, books marked unread and books you have never opened. Hide finished books applies here too. On Kobo, the panel can also include locked books from My Books within the current Library folder. These books do not appear on the Kobalt shelf.
+
+The Library checks files in the background, newest first, until the row is full or it runs out of candidates. A missing file, a directory or an unavailable document makes room for an older book. A missing local file leaves Recent books until you open it again. A document that temporarily loses access can return when access is restored. On Android the check uses the document provider even if the cached copy still exists.
+
+On Kobo, Recent books uses the grid cover from My Books when available. For a local book, Kobalt can also use its own Library cover. If no cover is available, the panel shows the title on a plain cover.
+
+When you switch to a title in My Books from a local document or another My Books title, Kobalt finishes any save prompts and keeps the previous page visible until the next book appears. The [normal loading screen delays](opening.md) apply. Cancel during loading leaves the previous book closed. With Show Kobalt Library on, Cancel during a switch returns to the shelf without showing the Kobo menu. With it off, Cancel returns to Nickel. Kobalt keeps its reset controls on a hidden page for the next opening when Nickel allows it. If Nickel needs to show its own authorization prompt, Kobalt releases the page.
+
+The reader checks the selected book again before closing. If it is unavailable or the user cancels a save prompt, the current book stays open. After saving and closing, the host checks the selection once more. If a switch fails after the old reader closes, Kobalt uses the reader’s Back destination. Cancelling an initial opening returns to its source, even if the reader would have a different Back destination.
+
+## Library views
+
+- The Library shows books in the folders you add and books opened individually. On Kobo and Tolino, turn on [Show Kobalt Library](#kobo-and-tolino) to add a tab. On PocketBook, open Kobalt in Applications and select **Show Kobalt Library**. You can change this choice later in More > PocketBook integration. The default EPUB reader is a separate choice. Opening an EPUB from PocketBook Home or Library still opens that book directly. With Show Kobalt Library on, the Library button closes it and opens the shelf.
+  - On PocketBook, press physical Home in any book. With Show Kobalt Library off, tap **Back** in the toolbar to return to Home. In Kobalt Library, choose **More > Home**. Returning to Home saves the displayed page and keeps the reader open while the task stays alive. Returning to the same unchanged book resumes that page. If PBReader moved to a different passage, Kobalt follows it in the live reader, including a move backward. Kobalt reopens the book if it cannot locate the passage exactly or the file or profile changed. Choosing a different book closes the current one first. Home uses the KOSync close setting. Only closing the book can show the finish prompt. You can still close the task from the system task manager.
+
+- On PocketBook, the Library scans the internal books folder and supported files at the root of a mounted SD card (`/mnt/ext2`) and in its subfolders. The scanner skips hidden files, hidden folders and symbolic links. After inserting a card, choose More > Rescan books. Scanning with the card removed keeps its catalog entries.
+
+- On first use, the library header stays visible above a compact empty state with Open a single book and Choose folder. Sorting, view choices and paging stay hidden until books or a folder are added.
+
+- On Android, Choose folder opens the system folder picker.
+  - Kobalt keeps read access to the folder after restarts and reads its books in place, including subfolders. Hidden folders and files are skipped.
+  - Opening a library book copies only that book into a cache in app-private storage; the copy of the previous book is deleted. Android reuses the cached book when its size and modification date match the folder scan.
+  - A missing date forces a fresh copy.
+
+- On the Mac, File → Add Library Folder also adds a folder. The Folders screen pages long folder lists and the controls below them. Its arrows and hardware page buttons wrap between pages.
+
+- The header shows Library and the number of books, with Search and More cells.
+  - The Library is the root screen and has no Back cell. Below it, the sort caption opens the sort and filter choices, and three cells switch between the views: Home, List and Cover grid.
+  - The view is one setting for the whole library, and Cover grid is the default. The sort applies to List and Cover grid; on Home the caption reads Now reading and opens nothing. Views show pages, not a scrolling list.
+  - On a phone in landscape, List shows two columns with up to two rows per page. Books run from left to right, then top to bottom.
+  - A centered card taller than the screen, as on a phone in landscape, keeps its first row and its buttons and pages the rows between them. The pager turns them, and a horizontal swipe or a hardware page button does the same.
 
 - Home shows only the books in progress, as large covers from the top of the page, the most recently opened first. Under each cover, the bar and the percentage show how far it is read. With none in progress, it says that books you are reading appear there.
 - List shows one row per book with a large cover, the title, the author and the series. The right column shows the percentage read with a bar, New or Done.
-- Cover grid shows only covers, in 2:3 cells. A book in progress has a thin outlined bar under its cover that shows how far it is read. Cover size, in the sort and filter choices, sets a target width: Small, Medium (the default) or Large. The grid uses the nearest whole number of columns and rows for that width, and covers shrink a little to fill the page both ways. Medium shows 4 by 3 covers on the 6- and 7-inch previews. Long-press a cover to see its title and author.
+- Cover grid shows only covers, in 2:3 cells.
+  - A book in progress has a thin outlined bar under its cover that shows how far it is read. Cover size, in the sort and filter choices, sets a target width: Small, Medium (the default) or Large.
+  - The grid uses the nearest whole number of columns and rows for that width, and covers shrink a little to fill the page both ways. Medium shows 4 by 3 covers on the 6- and 7-inch previews.
+  - Long-press a cover to see its title and author.
 
-Sort by Recently opened, Recently added, Title, Author or Series. On a screen shorter than 3.4 inches, such as a phone in landscape, Sort by, Show and Cover size stand side by side in their own columns. The series comes from the book's EPUB 3 collection metadata or Calibre's series tags. Show All books or Hide finished. Titles and authors sort without case or accents, and numbers in titles sort by value. Search filters the current view by title, author and series, without case or accents. Each view shares the space a page cannot use equally above, between and below its rows, so pages look the same on every screen size.
+- Sort by Recently opened, Recently added, Title, Author or Series.
+  - The series comes from the book's EPUB 3 collection metadata or Calibre's series tags. Titles and authors sort without case or accents, and numbers in titles sort by value.
+- Show offers All books or Hide finished.
+- Search filters the current view by title, author and series, without case or accents.
+- On a screen shorter than 3.4 inches, such as a phone in landscape, Sort by, Show and Cover size stand side by side in their own columns.
+- Each view shares the space a page cannot use equally above, between and below its rows, so pages look the same on every screen size.
 
-Tap a book to open it; a pressed cover gets a heavy frame and a pressed row turns gray. Long-press a book for Cancel sync or Start reading, Mark as finished, Mark as unread and Remove from library; a patterned backdrop covers the library behind this menu. Mark as unread returns a book to Not started, clears its book-specific settings and restarts it at the beginning. Bookmarks and annotations stay saved. On its next opening, the book uses the current text defaults, including inherited settings when enabled. On Kobo, marking a book unread in Nickel also clears Kobalt’s saved settings and position when it is next opened. Removal asks first. It does not delete a book file in a folder, and the book comes back when the folder is scanned again. On Android, removing a book opened on its own deletes Kobalt's copy of it. Reading progress stays on the device.
+- Tap a book to open it; a pressed cover gets a heavy frame and a pressed row turns gray.
+  - Long-press a book for Cancel sync or Start reading. For local books, the menu also offers Mark as finished, Mark as unread and Remove from library. For Kobo and Tolino books listed in My Books, use My Books to change their status or remove them.
+  - Mark as unread returns a book to Not started, clears its book-specific settings and restarts it at the beginning. Bookmarks and annotations stay saved. On its next opening, the book uses the current text defaults, including inherited settings when enabled.
+  - On Kobo, marking a book unread in Nickel also clears Kobalt’s saved settings and position when it is next opened. Removal asks first.
+  - It does not delete a book file in a folder, and the book comes back when the folder is scanned again. On Android, removing a book opened on its own deletes Kobalt's copy of it. Reading progress stays on the device.
 
-A book is Reading after it was opened, and Finished when the reader saved it as finished or it was marked as finished. Progress comes from the reader's saved page when the book closes. The reading strips, Stats, sleep screen and saved Library progress use the same whole-book percentage, rounded to the nearest integer. The first page is 0% and the last page is 100%. A one-page book shows 100%. Chapter percentages use the same rule within the chapter. Progress bars use the corresponding fraction. Reflow can change percentages because it changes pagination. Existing Library percentages update when each book next saves its position.
+- A book is Reading after it was opened, and Finished when the reader saved it as finished or it was marked as finished.
+  - Progress comes from the reader's saved page when the book closes. The Library shows main-text progress. It counts the page on screen and rounds the percentage down.
+  - For example, page 1 of 83 shows 1%, page 82 shows 98%, and page 83 shows 100%. A one-page book shows 100%. When the book has main-text boundaries, progress is 0% before the main text and stays at 100% after it.
+  - The Stats scope setting affects Stats and the sleep screen. The Library keeps showing main-text progress. Chapter percentages use the same rule within the chapter. Progress bars use the corresponding fraction. Reflow can change percentages because it changes pagination.
+  - Existing Library percentages update when each book next saves its position.
 
-More opens Add folder, Open a single book, Library folders and About Kobalt. Android also offers [Resource folders](android.md#resource-folders) for dictionaries, fonts and custom icons. About Kobalt is the last item. It shows the same version, Qt version, build identifier and acknowledgments as About in reader Settings. It works before any book or folder is added. Back returns to the Library. In Acknowledgments, Back returns from a license to the projects, then to About. These actions share a framed card with the book menus and a patterned backdrop over the library. Tapping outside closes the menu without opening a book. Library folders lists each folder with its number of books. Remove a folder to take its books out of the library; the files and reading progress stay on the device. Check for new books at start is on by default. Rescan all folders checks every folder now.
+- More opens Add folder, Open a single book, Library folders and About Kobalt.
+  - Android also offers [Resource Folders](android.md#resource-folders) for dictionaries, fonts and custom icons. About Kobalt is the last item. It shows the same version, Qt version, build identifier and acknowledgments as About in reader Settings. It works before any book or folder is added.
+  - Back returns to the Library. In Acknowledgments, Back returns from a license to the projects, then to About. These actions share a framed card with the book menus and a patterned backdrop over the library.
+  - Tapping outside closes the menu without opening a book. Library folders lists each folder with its number of books. Remove a folder to take its books out of the library; the files and reading progress stay on the device.
+  - Check for new books at start is on by default. Rescan all folders checks every folder now.
 
-The first scan of a folder reads the title, author, series and cover of every EPUB in it. Later scans compare file names, sizes and dates, and read only new or changed books. A Kobalt update that reads more metadata reads every book once again. Books whose files are gone leave the library. Protected and unreadable files are not shown. While a scan runs, the sort caption shows the number of books found, with the six-square loading indicator, and the library redraws at most once a second. The library catalogue is saved in `kobalt.sqlite`, with cover thumbnails in `library-covers/`. Library preferences stay in `reader-settings.json`. Existing `library.json` catalogues are imported and retained under `migration-backup/`. Damaged or unsupported catalogues are preserved and block saves until the problem is resolved.
+- The first scan of a folder reads the title, author, series and cover of each supported book. When a provider has no cover, Kobalt draws a title card.
+  - Later scans compare file names, sizes and dates, and read only new or changed books. After a metadata update, Kobalt reads folder books and individually added books again in the background. A complete folder scan removes entries whose files are gone. On Android, an incomplete listing keeps the folder’s existing entries.
+  - Folder scans skip unreadable files and books that require the built-in reader. While a scan runs, the sort caption shows the number of books found, with the six-square loading indicator, and the library redraws at most once a second.
+  - The library catalogue is saved in `kobalt.sqlite`, with cover thumbnails in `library-covers/`. Library preferences stay in `reader-settings.json`. Existing `library.json` catalogues are imported and retained under `migration-backup/`. Damaged or unsupported catalogues are preserved and block saves until the problem is resolved.
 
-List rows share all the space between the view toolbar and the pager, without the cover grid's top gap. Rounding is distributed across row boundaries, so no strip is left below the last full row.
+- List rows share all the space between the view toolbar and the pager, without the cover grid's top gap. Rounding is distributed across row boundaries, so no strip is left below the last full row.
 
-The library follows the reader's dark mode setting.
+- The library follows the reader's dark mode setting.
 
-On Android, the Qt window and activity both use edge-to-edge layout. The activity reports its surface bounds and visible system-bar and cutout insets together. The Library reserves this space on cold launch as well as after closing a book. Showing or hiding the bars updates the content area even when the screen dimensions stay the same.
+- On Android, the Qt window and activity both use edge-to-edge layout. The activity reports its surface bounds and visible system-bar and cutout insets together. The Library reserves this space on cold launch as well as after closing a book. Showing or hiding the bars updates the content area even when the screen dimensions stay the same.
+
+## Markdown
+
+On Kobo, Tolino, PocketBook, Kindle, Android and desktop, open UTF-8 files with a `.md` or `.markdown` extension from Kobalt Library. Letter case does not matter. The Library uses the file name as the title. Blaze reads the document in memory and builds the table of contents from its headings. Android copies individual imports to private storage. Kobalt does not create an EPUB or register Markdown files with the device library.
+
+Kobalt keeps your Markdown position and annotations in its profile. Empty files, invalid UTF-8, binary files and Markdown files larger than 10 MiB are not supported.
+
+## Kobo and Tolino
+
+- In Settings > System, turn on **Show Kobalt Library**. The tab appears the next time you see the navigation bar. You can hide it without closing your book. This choice is off by default. It leaves **Open books automatically in Kobalt** and the long-press reader choice available. Your previous Library visibility setting carries over.
+- For a book already in My Books, Kobalt asks Nickel to authorize the same volume and uses the same progress and reading session as an opening from My Books. The Library shows Nickel’s reading status and most recent reading date. Manage these books in My Books.
+- Files outside Nickel’s catalogue open directly. Kobalt keeps their progress locally. Hiding the tab leaves your reading data intact.
+
+- Nickel's navigation bar gets a Kobalt tab before More, with Kobalt's mark drawn on the canvas and in the ink colors of Nickel's icons. Kobalt adds the tab after NickelMenu applies its tab settings, including when More is hidden. If Kobalt cannot add its tab, books can still open in Kobalt from Nickel.
+  - Tap the tab, then **Open Library**. The tab uses Nickel’s navigation and shares its status bar and controls.
+  - Another tab shows that tab's page again. Nickel's own views, such as its settings, the USB screen and the sleep and power-off view, cover the panel as they cover Home.
+
+- Kobalt Library opens as a full-screen page in Nickel. Local documents open inside that page. For a book from My Books, Kobalt closes the shelf before it asks Nickel to open the book. Kobalt keeps the same page while it opens the book and when you return to the shelf. If Nickel needs to show an authorization prompt, Kobalt releases the page. The USB and sleep screens can cover the page. See [Nickel views and display](../nickel-views.md).
+  - A firmware without the functions for that page does not open the library. Firmware 4 and 6 have them.
+  - Kobalt uses the screen density of the device for the Library and for the default text size in a new book. It keeps existing text size choices.
+  - Each time the Library opens or rescans, Kobalt checks `.adds/kobalt/books` first. If it finds at least one readable book there or in a subfolder, it scans only that folder and its subfolders. My Words in the Library shows words from that folder. There is no setting to turn this on.
+  - Remove the last readable book to return to the usual Library on the next scan. Kobalt keeps the progress, marks and covers of books outside the folder while they are out of view.
+  - File scans skip hidden folders and symbolic links. The normal shelf also uses Nickel’s catalogue to find available downloads. A native provider must accept books that require one. Unavailable downloads and previews are excluded.
+
+- With Show Kobalt Library on, the reader’s Library arrow returns to the shelf for local documents, My Books titles and books opened directly from Nickel. Turn the setting off to return to Nickel instead. When you close a local document, the Library can appear before the save finishes. Kobalt waits for that save before opening another book. Choose More > Exit Kobalt to return to the tab.
+
+- On supported firmware, the open Library holds Nickel's silent Wi-Fi connections off, including while you read a local document. It lets Nickel reschedule automatic sync before Nickel starts waiting for a connection. If either firmware hook is unavailable, Nickel keeps its usual behavior. Nickel usually connects after every wake and for image downloads, and it can sync on that connection. Kobalt's own connections still work, such as KOSync and a page that opens in the browser. Opening a shared book or exiting the Library ends the hold.
+
+- A shared book keeps its exact Nickel ContentID. For a local document, the identity is a literal `file://` path.
+
+- Sleep and power-off while the library shows draw the [sleep screen](sleep.md) that Home gets, for the library's most recently opened book instead of Nickel's last-read book. The title, author and progress come from the library, and the cover from the book or the device catalogue, so it also works for books that Nickel does not know. Before the library has opened any book, the sleep screen shows Kobalt's logo with the status bookmark instead of Nickel's last book: black on white while asleep, white on black when powered off. This screen does not follow the sleep style.
+- A book from the library shows its own sleep screen, as when opened from My Books. USB and power-off close a book from the library and save the library first; sleep keeps it open.
+- While the library shows, Nickel's own dialogs, such as the USB connection question, open above it, as they do above an open book, and Nickel's screen does not draw through it. Sleep goes straight from the library to the sleep screen, and wake straight back.

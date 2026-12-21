@@ -68,6 +68,16 @@ bool Device::isTolino() const
     return pewter::options().tolino;
 }
 
+bool Device::isSpaKobo() const
+{
+    return pewter::options().claraColour;
+}
+
+bool Device::isSpaKoboBW() const
+{
+    return pewter::options().claraBW;
+}
+
 bool DatabaseAdapter::beginTransaction(QString name)
 {
     record("DatabaseAdapter::beginTransaction", { { "database", name } });
@@ -156,6 +166,44 @@ Cache<T> *Repository::refreshCache(const QString &database)
 
 template Cache<Volume> *Repository::refreshCache<Volume>(const QString &);
 
+class SyncManagerBase : public QObject
+{
+    Q_OBJECT
+public:
+    bool isSyncing() const;
+    void getBookmark(const Volume &volume);
+signals:
+    void bookmarkRequestSuccess(const Volume &volume);
+};
+
+class N3SyncManager : public SyncManagerBase
+{
+public:
+    static N3SyncManager *sharedInstance();
+};
+
+N3SyncManager *N3SyncManager::sharedInstance()
+{
+    static N3SyncManager manager;
+    return &manager;
+}
+
+bool SyncManagerBase::isSyncing() const
+{
+    return pewter::options().syncing;
+}
+
+void SyncManagerBase::getBookmark(const Volume &volume)
+{
+    record("SyncManagerBase::getBookmark", { { "id", volume.data->id } });
+}
+
+void pewter::deliverBookmark(const QVariantMap &row)
+{
+    const Volume volume(new VolumeData{ row.value("ContentID").toString(), row });
+    N3SyncManager::sharedInstance()->bookmarkRequestSuccess(volume);
+}
+
 class BookmarkSyncManagerBase : public QObject
 {
 public:
@@ -214,6 +262,7 @@ class N3PowerWorkflowManager
 public:
     static N3PowerWorkflowManager *sharedInstance();
     bool sleeping() const;
+    Volume getLatestVolume() const;
     bool sleepViewVisible() const;
     bool pinCodeInputDialogVisible() const;
 };
@@ -222,6 +271,14 @@ N3PowerWorkflowManager *N3PowerWorkflowManager::sharedInstance()
 {
     static N3PowerWorkflowManager manager;
     return &manager;
+}
+
+Volume N3PowerWorkflowManager::getLatestVolume() const
+{
+    record("N3PowerWorkflowManager::getLatestVolume");
+    auto *data = new VolumeData;
+    data->values = pewter::options().powerBook;
+    return Volume(data);
 }
 
 bool N3PowerWorkflowManager::sleeping() const
@@ -292,3 +349,5 @@ void PlugWorkflowManager::sync()
 {
     record("PlugWorkflowManager::sync");
 }
+
+#include "nickel.moc"

@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 
@@ -145,6 +146,11 @@ void validateSchema(QSqlDatabase &db, int version)
                       && primary.values() == QString::fromLatin1(table.primary).split(','),
               "invalid-database");
     }
+}
+
+void checkIntegrity(QSqlDatabase &db)
+{
+    diagnostic("profile-integrity-check", {}, false);
     check(scalar(db, "PRAGMA quick_check(1)").toString() == QStringLiteral("ok"),
           "invalid-database");
     QSqlQuery references(db);
@@ -277,6 +283,22 @@ qint64 monotonicMilliseconds()
             .count();
 }
 
+// Keep only metadata while the profile is closed. USB export invalidates the
+// check even when the host preserves the file's timestamps.
+QVector<qint64> fileStamp(const QString &path)
+{
+    struct stat info{};
+    if (::stat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISREG(info.st_mode))
+        return {};
+#if defined(__APPLE__)
+    const auto modified = info.st_mtimespec, changed = info.st_ctimespec;
+#else
+    const auto modified = info.st_mtim, changed = info.st_ctim;
+#endif
+    return { qint64(info.st_dev), qint64(info.st_ino), qint64(info.st_size), modified.tv_sec,
+             modified.tv_nsec,    changed.tv_sec,      changed.tv_nsec };
+}
+
 // The writer thread keeps one connection to one profile database open and
 // lends it to each operation. Nothing else opens the file while it is open.
 //
@@ -304,7 +326,8 @@ public:
         check(!profileBlocked, "storage-unavailable");
         if (db.isOpen() && path == path_)
             return db;
-        close();
+        if (db.isOpen())
+            close();
         open(root, path);
         return db;
     }
@@ -349,6 +372,7 @@ public:
             profileUnsynced = false;
             profileCheckpointFailed = -1;
         } else {
+            forgetIntegrityCheck();
             profileCheckpointFailed = monotonicMilliseconds();
         }
         diagnostic("profile-checkpoint",
@@ -359,8 +383,12 @@ public:
         return done;
     }
 
-    void close()
+    void forgetIntegrityCheck() { checkedPath.clear(); }
+
+    void close(bool bookSwitch = false)
     {
+        if (!bookSwitch)
+            forgetIntegrityCheck();
         if (!db.isOpen()) {
             release();
             return;
@@ -376,6 +404,10 @@ public:
             q.finish();
             journal = journal && folded;
         }
+        if (journal && !checkedPath.isEmpty())
+            closedStamp = fileStamp(path_);
+        else
+            forgetIntegrityCheck();
         db.close();
         release();
         // A close that leaves the log is kept in the durable log: the file then
@@ -406,6 +438,9 @@ private:
     {
         QElapsedTimer timer;
         timer.start();
+        const bool reuseCheck = std::exchange(checkedPath, QString()) == path
+                && !closedStamp.isEmpty()
+                && !QFileInfo::exists(path + "-wal") && !QFileInfo::exists(path + "-journal");
         const auto directory = QFileInfo(path).absolutePath();
         check(!root.isEmpty() && QDir().mkpath(directory), "create-directory");
         QLockFile initialization(directory + "/.kobalt-db-init.lock");
@@ -455,7 +490,6 @@ private:
                            "name IN ('books','lists','entries','imports','library_books','library_folders','book_state','profile_state')")
                             .toInt();
             check(tables == 8, "invalid-database");
-            validateSchema(db, version);
             if (version < schemaVersion) {
                 // Upgrade before changing the journal mode. A rejected or failed
                 // migration leaves the old schema and data intact.
@@ -466,14 +500,20 @@ private:
                 check(lockedVersion >= 2 && lockedVersion <= schemaVersion,
                       "unsupported-database-version");
                 validateSchema(db, lockedVersion);
+                checkIntegrity(db);
                 if (lockedVersion < schemaVersion) {
                     if (lockedVersion < 3)
                         sessionSchema(db);
                     wordSchema(db);
                     run(db, QString("PRAGMA user_version=%1").arg(schemaVersion));
+                    validateSchema(db, schemaVersion);
+                    checkIntegrity(db);
                 }
                 check(db.commit(), "database-commit");
-                validateSchema(db, schemaVersion);
+            } else {
+                validateSchema(db, version);
+                if (!reuseCheck || fileStamp(path) != closedStamp)
+                    checkIntegrity(db);
             }
             // Validate and, if needed, migrate before changing journal mode.
             // A rejected file keeps its content; only a log left by a crash
@@ -507,7 +547,7 @@ private:
             release();
             throw;
         }
-        path_ = path;
+        checkedPath = path_ = path;
         profileUnsynced = false;
         // Mac and Android leave through Qt, and so does Nickel when it quits;
         // close the file cleanly then. Qt sends aboutToQuit after the event
@@ -527,7 +567,8 @@ private:
     }
 
     QSqlDatabase db;
-    QString name, path_, synchronous;
+    QString name, path_, synchronous, checkedPath;
+    QVector<qint64> closedStamp;
     bool wal = false;
 };
 
@@ -582,7 +623,7 @@ bool guarded(QString *error, const std::function<void()> &operation)
 {
     bool ok = false;
     const bool routine = Profile::routineWrite;
-    storage::runOnWriterThread([&] {
+    const bool dispatched = storage::tryRunOnWriterThread([&] {
         struct Restore
         {
             bool previous;
@@ -594,15 +635,45 @@ bool guarded(QString *error, const std::function<void()> &operation)
                 error->clear();
             ok = true;
         } catch (const Failure &failure) {
+            Profile::instance().forgetIntegrityCheck();
             if (error)
                 *error = failure.code;
         }
     });
+    if (!dispatched && error)
+        *error = QStringLiteral("profile-writer-unavailable");
     return ok;
 }
 } // namespace storage::profile
 
 namespace storage {
+QString profileText(const QVariant &value)
+{
+    const auto bytes = value.toByteArray();
+    int prefix = 0;
+    while (prefix + 2 < bytes.size() && static_cast<unsigned char>(bytes[prefix]) == 0xef
+           && static_cast<unsigned char>(bytes[prefix + 1]) == 0xbb
+           && static_cast<unsigned char>(bytes[prefix + 2]) == 0xbf)
+        prefix += 3;
+    auto text = QString::fromUtf8(bytes.constData() + prefix, bytes.size() - prefix);
+    if (prefix)
+        text.prepend(QString(prefix / 3, QChar(0xfeff)));
+    return text;
+}
+
+QByteArray profileBytes(const QString &text)
+{
+    return text.isEmpty() ? QByteArray("") : text.toUtf8();
+}
+
+QString boundedText(QString text, int limit)
+{
+    text.truncate(limit);
+    if (!text.isEmpty() && text.at(text.size() - 1).isHighSurrogate())
+        text.chop(1);
+    return text;
+}
+
 bool profileTransaction(const QString &directory,
                         const std::function<bool(QSqlDatabase &)> &operation, QString *error)
 {
@@ -617,12 +688,45 @@ bool profileTransaction(const QString &directory,
 
 void closeProfile(bool keepClosed)
 {
-    drainWriterThread();
-    runOnWriterThread([keepClosed] {
-        Profile::instance().close();
+    const auto blockIfRequested = [keepClosed] {
         if (keepClosed)
             profileBlocked = true;
-    });
+    };
+    // USB can arrive before the first database operation. There is no handle
+    // to close then, but a later first open must still see the export block.
+    if (drainWriterThread(blockIfRequested)) {
+        runOnWriterThread([&] {
+            Profile::instance().close();
+            blockIfRequested();
+        });
+    }
+}
+
+void closeProfileAfterBook()
+{
+    if (drainWriterThread())
+        runOnWriterThread([] { Profile::instance().close(true); });
+}
+
+void closeProfileLater(std::function<void()> closed)
+{
+    // One writer for the process: a later request replaces one that has not started.
+    static RecordWriter closer;
+    closer.post(
+            [] {
+                Profile::instance().close();
+                profileBlocked = true;
+                return true;
+            },
+            [closed = std::move(closed)](bool) {
+                if (closed)
+                    closed();
+            });
+}
+
+void blockProfile()
+{
+    profileBlocked = true;
 }
 
 void reopenProfile()
@@ -681,14 +785,19 @@ void requestProfileCheckpoint()
 {
     if (profileCheckpointRunning.exchange(true))
         return;
-    // Never destroyed: a checkpoint can be requested until the process ends.
-    static auto *writer = new RecordWriter;
-    writer->post(
-            [] {
-                Profile::instance().checkpoint(false);
-                return true;
-            },
-            [](bool) { profileCheckpointRunning = false; });
+    try {
+        // Never destroyed: a checkpoint can be requested until the process ends.
+        static auto *writer = new RecordWriter;
+        writer->post(
+                [] {
+                    Profile::instance().checkpoint(false);
+                    return true;
+                },
+                [](bool) { profileCheckpointRunning = false; });
+    } catch (...) {
+        profileCheckpointRunning = false;
+        throw;
+    }
 }
 
 bool profileCheckpointPending()

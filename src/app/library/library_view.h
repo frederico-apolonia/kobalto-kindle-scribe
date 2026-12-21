@@ -1,7 +1,8 @@
 #pragma once
-#include "ui/controls/panels.h"
+#include "ui/controls/panel.h"
 #include "library/library_index.h"
 #include "platform/api/keyboard_controller.h"
+#include "platform/api/reader_update.h"
 #include <functional>
 #include <memory>
 
@@ -45,12 +46,21 @@ class LibraryView final : public ui::Panel
 {
 public:
     LibraryView(const Index &index, std::function<QString(const QString &)> coverPath,
-                QWidget *parent = nullptr);
+                QWidget *parent = nullptr, QString fixedBookFolder = {});
     ~LibraryView() override;
     // Call after the index changes. While scanning, the view redraws at most
     // once a second, which keeps e-paper refreshes down.
-    void refresh();
+    void refresh(bool scanning, int found, bool immediate);
+
+    void refresh() { refresh(scanning, found, false); }
+
+    // Update the caption without invalidating the displayed book snapshot.
     void setScanning(bool scanning, int found);
+    void cacheCover(const Book &book, const QImage &image);
+    QImage cachedCover(const QString &key, bool readFile = false) const;
+
+    bool isScanning() const { return scanning; }
+
     void setDark(bool dark);
     void setKeyboardFactory(KeyboardFactory factory);
     void showNotice(const QString &title, const QString &message);
@@ -96,18 +106,27 @@ public:
 
     std::function<void(const QString &key)> openBook, removeFolder, removeBook;
     // Opens a book at a saved word's position.
-    std::function<void(const QString &key, const QString &position)> openPassage;
+    std::function<void(const QString &key, const SavedWord &word)> openPassage;
     // Adds My Words to the menu. Words live in the profile database there.
     void setWordsDirectory(const QString &directory);
-    // The Library book a saved word came from, found by its path first and
-    // then by the content fingerprint of books with the same title. Empty when
-    // the book is not in the Library.
+
+    // The host supplies the current settings when the reader returns to the Library.
+    void setReaderPreferences(const QJsonObject &preferences)
+    {
+        savedPreferences = preferences;
+        preferencesRead = true;
+    }
+
+    const QJsonObject &readerPreferences();
+    // Native books match by catalogue identity. The host checks the fingerprint
+    // after authorization. Local EPUBs also match by content after a move.
     QString bookFor(const SavedWord &word) const;
     std::function<void(const QString &key, Book::Mark mark)> markBook;
-    std::function<void()> addFolder, openFile, rescan;
-    // Hosts with no system back action offer a way out of the application. Rows whose callback is unset are hidden:
-    // without addFolder and openFile the More menu offers neither pick; without exitApp it has no Exit row.
-    std::function<void()> exitApp;
+    QStringList providerIds;
+    CheckForUpdate checkForUpdate;
+    UpdateChannelPreference updatePreference;
+    std::function<void()> addFolder, openFile, rescan, exitApp, openPocketBookIntegration;
+    bool exitToHome = false;
     std::function<void(const Settings &settings)> settingsChanged;
     // On Android a book opened on its own is Kobalt's copy, which removal
     // deletes. The confirmation says so.
@@ -124,6 +143,8 @@ protected:
 
 private:
     const Index &index;
+    const QString fixedBookFolder;
+    QString displayedFolder;
     std::function<QString(const QString &)> coverPath;
     ui::CellButton *search, *more, *closeSearch;
     QVector<ui::CellButton *> modes;
@@ -140,7 +161,10 @@ private:
     AboutScreen *about = nullptr;
     std::unique_ptr<SavedWords> savedWords;
     QString savedWordsDirectory;
-    bool moreSheetWords = false, moreSheetPickers = true, moreSheetSettings = false, moreSheetExit = false;
+    // Firmware 4's GCC 4.9 has no std::optional.
+    QJsonObject savedPreferences;
+    bool preferencesRead = false;
+    bool moreSheetWords = false, moreSheetSettings = false;
     WordList *wordList = nullptr;
     WordPage *wordPage = nullptr;
     void showWords();
@@ -158,11 +182,15 @@ private:
     void paintStatus(QPainter &painter, const QColor &ink, const QColor &paper) const;
     void showSettings();
     void showHostChoice(int option);
+    bool refreshPending = false;
     bool scanning = false, searching = false, dark = false;
     int found = 0;
-    void arrange();
+    void arrange(bool showPager);
     void rebuild(bool keepPage = true);
     void applySettings(const Settings &settings);
+    bool inScope(const QString &key) const;
+    const Book *visibleBook(const QString &key) const;
+    void openListedBook(const QString &key);
     void showBookMenu(const QString &key);
     void showMoreSheet();
     void showMenu(ui::ActionMenu *menu, const char *name);
@@ -173,5 +201,6 @@ private:
     void closeOverlay();
     QWidget *buildEmpty();
     void setSearching(bool value);
+    void hideSearchKeyboard();
 };
 } // namespace kobalt::library

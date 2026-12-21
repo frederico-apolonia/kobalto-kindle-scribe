@@ -1,8 +1,8 @@
 {
-  "crengine": {
-    "url": "https://codeload.github.com/koreader/crengine/tar.gz/4ce1aed17e9d7852e047e0b9b0bf6a637486fd97",
-    "sha256": "1027594ee219fc895b99ab00b1619a3401b98d687265d98499f20a333d214e15",
-    "directory": "crengine-4ce1aed17e9d7852e047e0b9b0bf6a637486fd97"
+  "libmobi": {
+    "url": "https://github.com/bfabiszewski/libmobi/releases/download/v0.12/libmobi-0.12.tar.gz",
+    "sha256": "9a6fb2c56b916f8fa8b15e0c71008d908109508c944ea1d297881d4e277bf7e7",
+    "directory": "libmobi-0.12"
   },
   "harfbuzz": {
     "url": "https://codeload.github.com/harfbuzz/harfbuzz/tar.gz/15.1.0",
@@ -18,6 +18,11 @@
     "url": "https://codeload.github.com/Cyan4973/xxHash/tar.gz/v0.8.3",
     "sha256": "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80",
     "directory": "xxHash-0.8.3"
+  },
+  "md4c": {
+    "url": "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0",
+    "sha256": "4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70",
+    "directory": "md4c-0.6.0"
   },
   "lunasvg": {
     "url": "https://codeload.github.com/sammycage/lunasvg/tar.gz/v2.3.9",
@@ -62,5 +67,15 @@
   "hiddenapibypass": {
     "url": "https://repo.maven.apache.org/maven2/org/lsposed/hiddenapibypass/hiddenapibypass/4.3/hiddenapibypass-4.3.aar",
     "sha256": "e9c2b90785b8c0d49aaa5f723a83d8c51d9789cd4f2b1ecf6e3335e6fc561201"
+  },
+  "libwebp": {
+    "url": "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz",
+    "sha256": "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564",
+    "directory": "libwebp-1.6.0"
+  },
+  "brotli": {
+    "url": "https://codeload.github.com/google/brotli/tar.gz/refs/tags/v1.2.0",
+    "sha256": "816c96e8e8f193b40151dad7e8ff37b1221d019dbcb9c35cd3fadbfe6477dfec",
+    "directory": "brotli-1.2.0"
   }
 }

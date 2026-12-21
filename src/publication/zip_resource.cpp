@@ -1,5 +1,5 @@
-#include "support/diagnostics.h"
 #include "zip_resource.h"
+#include "zip_directory.h"
 #include "resource_cache.h"
 #include <QFile>
 #include <QtEndian>
@@ -8,7 +8,6 @@
 #include <array>
 #include <vector>
 
-#include <sys/stat.h>
 #include <zlib.h>
 
 namespace kobalt {
@@ -29,38 +28,6 @@ QByteArray memberName(const QByteArray &directory, int offset)
                                    u16(directory, offset + 28));
 }
 
-struct FileIdentity
-{
-    dev_t device;
-    ino_t inode;
-    off_t size;
-    timespec modified, changed;
-
-    bool operator==(const FileIdentity &other) const
-    {
-        return device == other.device && inode == other.inode && size == other.size
-                && modified.tv_sec == other.modified.tv_sec
-                && modified.tv_nsec == other.modified.tv_nsec
-                && changed.tv_sec == other.changed.tv_sec
-                && changed.tv_nsec == other.changed.tv_nsec;
-    }
-};
-
-bool identity(QIODevice &source, FileIdentity &result)
-{
-    auto *file = qobject_cast<QFile *>(&source);
-    struct stat info{};
-    if (!file || file->handle() < 0 || fstat(file->handle(), &info) != 0
-        || !S_ISREG(info.st_mode)) {
-        return false;
-    }
-#if defined(__APPLE__)
-    result = { info.st_dev, info.st_ino, info.st_size, info.st_mtimespec, info.st_ctimespec };
-#else
-    result = { info.st_dev, info.st_ino, info.st_size, info.st_mtim, info.st_ctim };
-#endif
-    return true;
-}
 } // namespace
 
 struct ZipResourceIndex::Data
@@ -68,62 +35,40 @@ struct ZipResourceIndex::Data
     QByteArray directory;
     std::vector<int> offsets;
     qint64 length = 0;
-    quint32 directoryOffset = 0;
+    quint64 directoryOffset = 0;
     const QIODevice *source = nullptr;
-    FileIdentity file{};
+    zip::FileIdentity file{};
     bool hasIdentity = false;
+    bool inspected = false;
 };
 
-ZipResourceIndex::ZipResourceIndex() = default;
-ZipResourceIndex::~ZipResourceIndex() = default;
+bool ZipResourceIndex::matches(QIODevice &source) const
+{
+    if (!data_)
+        return false;
+    if (!data_->hasIdentity)
+        return !qobject_cast<QFile *>(&source) && data_->source == &source
+                && data_->length == source.size();
+    zip::FileIdentity current{};
+    return zip::identity(source, current) && current == data_->file;
+}
 
 bool ZipResourceIndex::prepare(QIODevice &source)
 {
-    FileIdentity current{};
-    const bool hasIdentity = identity(source, current);
-    if (data_
-        && ((hasIdentity && data_->hasIdentity && data_->file == current)
-            || (!hasIdentity && !data_->hasIdentity && !qobject_cast<QFile *>(&source)
-                && data_->source == &source && data_->length == source.size()))) {
+    if (matches(source))
         return true;
-    }
+    // Only an independent stream can rebuild its index. A publication
+    // must keep reading the file that passed inspection.
+    if (data_ && data_->inspected)
+        return false;
     data_.reset();
-    if (source.isSequential()) {
+    zip::Directory contents;
+    if (!zip::readDirectory(source, contents))
         return false;
-    }
-    auto &file = source;
-    const auto length = file.size(), tailStart = qMax<qint64>(0, length - 65557);
-    if (!file.seek(tailStart)) {
-        return false;
-    }
-    const auto tail = file.read(length - tailStart);
-    int end = -1;
-    for (int p = tail.size() - 22; p >= 0; --p) {
-        if (u32(tail, p) == 0x06054b50U && p + 22 + u16(tail, p + 20) == tail.size()) {
-            end = p;
-            break;
-        }
-    }
-    if (end < 0 || u16(tail, end + 4) || u16(tail, end + 6)
-        || u16(tail, end + 8) != u16(tail, end + 10)) {
-        return false;
-    }
-    const auto directorySize = u32(tail, end + 12), directoryOffset = u32(tail, end + 16);
-    if (directorySize > 4 * 1024 * 1024
-        || quint64(directoryOffset) + directorySize != quint64(tailStart + end)
-        || !file.seek(directoryOffset)) {
-        return false;
-    }
-    const auto directory = file.read(directorySize);
-    if (directory.size() != int(directorySize)) {
-        return false;
-    }
-    const int count = u16(tail, end + 10);
-    if (!count || count > 4096) {
-        return false;
-    }
-    auto parsed = std::make_unique<Data>();
-    parsed->offsets.reserve(count);
+    const auto &directory = contents.entries;
+    const int count = contents.count;
+    std::vector<int> offsets;
+    offsets.reserve(count);
     int at = 0;
     for (int i = 0; i < count; ++i) {
         if (at + 46 > directory.size() || u32(directory, at) != 0x02014b50U) {
@@ -134,32 +79,39 @@ bool ZipResourceIndex::prepare(QIODevice &source)
         if (next > directory.size()) {
             return false;
         }
-        parsed->offsets.push_back(at);
+        offsets.push_back(at);
         at = next;
     }
-    FileIdentity after{};
-    if (at != directory.size()
-        || (hasIdentity && (!identity(source, after) || !(current == after)))) {
+    return at == directory.size() && assign(source, contents, std::move(offsets), false);
+}
+
+bool ZipResourceIndex::assign(QIODevice &source, const zip::Directory &contents,
+                              std::vector<int> offsets, bool inspected)
+{
+    zip::FileIdentity after{};
+    if (contents.hasIdentity && (!zip::identity(source, after) || !(contents.file == after)))
         return false;
-    }
+    const auto &directory = contents.entries;
     // Only offsets are indexed. Names remain in the bounded directory buffer.
-    // Stable ordering preserves the first match for standalone duplicate names.
-    std::stable_sort(parsed->offsets.begin(), parsed->offsets.end(), [&](int a, int b) {
+    // Stable ordering preserves the first match for duplicate names.
+    std::stable_sort(offsets.begin(), offsets.end(), [&](int a, int b) {
         return memberName(directory, a) < memberName(directory, b);
     });
+    auto parsed = std::make_shared<Data>();
+    parsed->offsets = std::move(offsets);
     parsed->directory = directory;
-    parsed->directoryOffset = directoryOffset;
-    parsed->length = length;
-    parsed->source = &source;
-    parsed->file = current;
-    parsed->hasIdentity = hasIdentity;
+    parsed->directoryOffset = contents.offset;
+    parsed->length = source.size();
+    parsed->source = contents.hasIdentity ? nullptr : &source;
+    parsed->file = contents.file;
+    parsed->hasIdentity = contents.hasIdentity;
+    parsed->inspected = inspected;
     data_ = std::move(parsed);
     return true;
 }
 
 struct ZipResource::Data
 {
-    std::unique_ptr<QFile> ownedFile;
     QIODevice *source = nullptr;
     qint64 packed = 0, size = 0, emitted = 0;
     quint32 expectedCrc = 0, crc = 0;
@@ -177,10 +129,10 @@ struct ZipResource::Data
 ZipResource::ZipResource() = default;
 ZipResource::~ZipResource() = default;
 
-bool ZipResource::open(const QString &path, const QString &name, qint64 limit)
+void ZipResource::clear()
 {
-    ZipResourceIndex index;
-    return open(path, name, index, limit);
+    data_.reset();
+    ownedFile_.reset();
 }
 
 bool ZipResource::open(QIODevice &source, const QString &name, qint64 limit)
@@ -189,25 +141,10 @@ bool ZipResource::open(QIODevice &source, const QString &name, qint64 limit)
     return open(source, name, index, limit);
 }
 
-bool ZipResource::open(const QString &path, const QString &name, ZipResourceIndex &index,
-                       qint64 limit)
-{
-    data_.reset();
-    auto file = std::make_unique<QFile>(path);
-    if (!file->open(QIODevice::ReadOnly)) {
-        reportDescriptorExhaustion("book-open");
-        return false;
-    }
-    if (!open(*file, name, index, limit))
-        return false;
-    data_->ownedFile = std::move(file);
-    return true;
-}
-
 bool ZipResource::open(QIODevice &source, const QString &name, ZipResourceIndex &index,
                        qint64 limit)
 {
-    data_.reset();
+    clear();
     if (!index.prepare(source)) {
         return false;
     }
@@ -226,23 +163,28 @@ bool ZipResource::open(QIODevice &source, const QString &name, ZipResourceIndex 
     data->source = &source;
     auto &file = source;
     const auto flags = u16(directory, at + 8), method = u16(directory, at + 10);
-    const auto local = u32(directory, at + 42);
-    data->size = u32(directory, at + 24);
-    data->packed = u32(directory, at + 20);
-    data->expectedCrc = u32(directory, at + 16);
-    if ((flags & 0x41) || u16(directory, at + 34) || (method != 0 && method != 8) || limit < 0
-        || data->size > limit || data->packed > limit || quint64(local) + 30 > directoryOffset
-        || !file.seek(local)) {
+    zip::Member member;
+    if (!zip::member(directory, at, member) || (flags & 0x41) || (method != 0 && method != 8)
+        || limit < 0 || member.size > quint64(limit) || member.packed > quint64(limit)
+        || member.local > directoryOffset || directoryOffset - member.local < 30
+        || !file.seek(member.local))
         return false;
-    }
+    const auto local = member.local;
+    data->size = member.size;
+    data->packed = member.packed;
+    data->expectedCrc = u32(directory, at + 16);
     const auto header = file.read(30);
     if (header.size() != 30 || u32(header, 0) != 0x04034b50U || u16(header, 6) != flags
         || u16(header, 8) != method || u16(header, 26) != wanted.size()) {
         return false;
     }
-    const qint64 start = qint64(local) + 30 + u16(header, 26) + u16(header, 28);
-    if (start + data->packed > directoryOffset || file.read(wanted.size()) != wanted
-        || !file.seek(start)) {
+    // Writers choose any version up to 4.5 for stored, deflated and ZIP64
+    // members; the high byte names their system.
+    if ((u16(header, 4) & 0xff) > 45)
+        return false;
+    const quint64 start = local + 30 + u16(header, 26) + u16(header, 28);
+    if (start > directoryOffset || member.packed > directoryOffset - start
+        || file.read(wanted.size()) != wanted || !file.seek(start)) {
         return false;
     }
     data->deflated = method == 8;
@@ -346,6 +288,11 @@ QByteArray ZipResource::next()
 qint64 ZipResource::size() const
 {
     return data_ ? data_->size : -1;
+}
+
+quint32 ZipResource::crc() const
+{
+    return data_ ? data_->expectedCrc : 0;
 }
 
 bool ZipResource::valid() const

@@ -1,14 +1,12 @@
 #include "library_index.h"
+#include "support/qt_compat.h"
 #include "book_metadata.h"
-#include "storage/reader_storage.h"
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QSet>
+#include <algorithm>
 
 namespace kobalt::library {
 namespace {
-// About 2 KiB per book leaves room for several thousand books.
-constexpr qint64 indexLimit = 16 * 1024 * 1024;
 const char *const views[] = { "list", "grid", "home" };
 const char *const sorts[] = { "opened", "added", "title", "author", "series" };
 const char *const marks[] = { "", "finished", "unread" };
@@ -29,7 +27,7 @@ QString Book::displayTitle() const
     if (!title.isEmpty())
         return title;
     auto base = name;
-    for (const auto *suffix : { ".kepub.epub", ".epub" })
+    for (const auto *suffix : { ".kepub.epub", ".epub", ".epub3", ".md", ".markdown" })
         if (base.endsWith(QLatin1String(suffix), Qt::CaseInsensitive))
             return base.left(base.size() - int(qstrlen(suffix)));
     return base;
@@ -44,37 +42,9 @@ Status Book::status() const
     return opened > 0 ? Status::Reading : Status::New;
 }
 
-QJsonObject Book::json() const
+const char *Book::storedMark() const
 {
-    QJsonObject value{ { "key", key },
-                       { "name", name },
-                       { "size", double(size) },
-                       { "modified", double(modified) },
-                       { "added", double(added) } };
-    const auto text = [&value](const char *field, const QString &content) {
-        if (!content.isEmpty())
-            value[field] = content;
-    };
-    text("folder", folder);
-    text("title", title);
-    text("author", author);
-    text("cover", cover);
-    text("series", series);
-    if (seriesIndex > 0)
-        value["series_index"] = seriesIndex;
-    if (metadata)
-        value["metadata"] = metadata;
-    if (opened)
-        value["opened"] = double(opened);
-    if (percent)
-        value["percent"] = percent;
-    if (finished)
-        value["finished"] = true;
-    if (mark != Mark::None)
-        value["mark"] = QLatin1String(marks[int(mark)]);
-    if (hidden)
-        value["hidden"] = true;
-    return value;
+    return marks[int(mark)];
 }
 
 Book Book::fromJson(const QJsonObject &value)
@@ -87,30 +57,58 @@ Book Book::fromJson(const QJsonObject &value)
     book.author = value.value("author").toString();
     book.cover = value.value("cover").toString();
     book.series = value.value("series").toString();
-    book.seriesIndex = qMax(0.0, value.value("series_index").toDouble());
+    book.seriesIndex = value.value("series_index").toDouble();
     book.metadata = value.value("metadata").toInt();
     book.size = qint64(value.value("size").toDouble());
     book.modified = qint64(value.value("modified").toDouble());
     book.added = qint64(value.value("added").toDouble());
     book.opened = qint64(value.value("opened").toDouble());
-    book.percent = qBound(0, value.value("percent").toInt(), 100);
+    book.percent = value.value("percent").toInt();
     book.finished = value.value("finished").toBool();
-    book.mark = named(value.value("mark").toString(), marks, Mark::None);
     book.hidden = value.value("hidden").toBool();
-    // A cover is a file name in the cover folder, never a path.
-    if (book.cover.contains('/') || book.cover.contains('\\') || book.cover.startsWith('.'))
-        book.cover.clear();
+    book.normalizeStoredFields(value.value("mark").toString());
     return book;
 }
 
-bool Index::load(const QString &path)
+void Book::normalizeStoredFields(const QString &storedMark)
 {
-    const auto read = storage::readJsonFile(path, indexLimit);
-    if (read.status == storage::ReadStatus::Missing)
-        return true;
-    if (read.status != storage::ReadStatus::Ok)
-        return false;
-    return restore(read.object);
+    mark = named(storedMark, marks, Mark::None);
+    percent = qBound(0, percent, 100);
+    seriesIndex = qMax(0.0, seriesIndex);
+    // A cover is a file name in the cover folder, never a path.
+    if (cover.contains('/') || cover.contains('\\') || cover.startsWith('.'))
+        cover.clear();
+}
+
+Settings Settings::fromJson(const QJsonObject &options)
+{
+    Settings result;
+    result.view = named(options.value("view").toString(), views, result.view);
+    result.sort = named(options.value("sort").toString(), sorts, result.sort);
+    result.hideFinished = options.value("hide_finished").toBool(result.hideFinished);
+    result.coverSize = named(options.value("cover_size").toString(), coverSizes, result.coverSize);
+    result.checkAtStart = options.value("check_at_start").toBool(result.checkAtStart);
+    const auto opened = options.value("dismissed_native_openings").toObject();
+    for (const auto &key : options.value("dismissed_recent").toArray())
+        if (!key.toString().isEmpty())
+            result.dismissedRecent.insert(key.toString(),
+                                          opened.value(key.toString()).toString().toLongLong());
+    return result;
+}
+
+QJsonObject Settings::json() const
+{
+    QJsonObject opened;
+    for (auto it = dismissedRecent.cbegin(); it != dismissedRecent.cend(); ++it)
+        if (it.value() > 0)
+            opened.insert(it.key(), QString::number(it.value()));
+    return qt::object({ { "dismissed_recent", QJsonArray::fromStringList(dismissedRecent.keys()) },
+                        { "dismissed_native_openings", opened },
+                        { "view", QLatin1String(views[int(view)]) },
+                        { "sort", QLatin1String(sorts[int(sort)]) },
+                        { "hide_finished", hideFinished },
+                        { "cover_size", QLatin1String(coverSizes[int(coverSize)]) },
+                        { "check_at_start", checkAtStart } });
 }
 
 bool Index::restore(const QJsonObject &root)
@@ -134,33 +132,8 @@ bool Index::restore(const QJsonObject &root)
             return false;
         books.insert(book.key, book);
     }
-    const auto options = root.value("settings").toObject();
-    settings.view = named(options.value("view").toString(), views, View::Grid);
-    settings.sort = named(options.value("sort").toString(), sorts, Sort::Opened);
-    settings.hideFinished = options.value("hide_finished").toBool(false);
-    settings.coverSize =
-            named(options.value("cover_size").toString(), coverSizes, CoverSize::Medium);
-    settings.checkAtStart = options.value("check_at_start").toBool(true);
+    settings = Settings::fromJson(root.value("settings").toObject());
     return true;
-}
-
-bool Index::save(const QString &path) const
-{
-    QJsonArray folderList, bookList;
-    for (const auto &folder : folders)
-        folderList.append(QJsonObject{ { "key", folder.key }, { "label", folder.label } });
-    for (const auto &book : books)
-        bookList.append(book.json());
-    const QJsonObject options{ { "view", QLatin1String(views[int(settings.view)]) },
-                               { "sort", QLatin1String(sorts[int(settings.sort)]) },
-                               { "hide_finished", settings.hideFinished },
-                               { "cover_size", QLatin1String(coverSizes[int(settings.coverSize)]) },
-                               { "check_at_start", settings.checkAtStart } };
-    return storage::writeJson(path,
-                              QJsonObject{ { "schema", 1 },
-                                           { "folders", folderList },
-                                           { "books", bookList },
-                                           { "settings", options } });
 }
 
 bool Index::hasFolder(const QString &key) const
@@ -182,7 +155,7 @@ bool Index::addFolder(const Folder &folder)
     return true;
 }
 
-QStringList Index::removeFolder(const QString &key)
+QStringList Index::removeFolder(const QString &key, QStringList *removedBooks)
 {
     QStringList covers;
     for (int i = folders.size() - 1; i >= 0; --i)
@@ -190,6 +163,8 @@ QStringList Index::removeFolder(const QString &key)
             folders.removeAt(i);
     for (auto it = books.begin(); it != books.end();) {
         if (it->folder == key) {
+            if (removedBooks)
+                removedBooks->append(it.key());
             if (!it->cover.isEmpty())
                 covers.append(it->cover);
             it = books.erase(it);
@@ -206,6 +181,46 @@ QString Index::removeBook(const QString &key)
     return cover;
 }
 
+const Book *Index::recentBook(const QString &key) const
+{
+    const auto &entries = recentOnly.contains(key) ? recentOnly : books;
+    const auto it = entries.constFind(key);
+    return it != entries.cend() && isRecent(*it) ? &it.value() : nullptr;
+}
+
+bool Index::isRecent(const Book &book) const
+{
+    return !book.hidden && !book.key.isEmpty() && !settings.dismissedRecent.contains(book.key)
+            && book.opened > 0 && book.mark != Book::Mark::Unread
+            && (!settings.hideFinished || book.status() != Status::Finished);
+}
+
+QVector<const Book *> Index::recentBooks(const QString &currentKey, int capacity,
+                                         const std::function<bool(const Book &)> &available) const
+{
+    // Rank the in-memory entries once. Probe files newest first and stop as
+    // soon as the row is full, even on a shelf with thousands of books.
+    QVector<const Book *> candidates;
+    for (const auto &book : books)
+        if (book.key != currentKey && isRecent(book))
+            candidates.append(&book);
+    for (const auto &book : recentOnly)
+        if (book.key != currentKey && isRecent(book))
+            candidates.append(&book);
+    const auto older = [](const Book *a, const Book *b) {
+        return a->opened == b->opened ? a->key > b->key : a->opened < b->opened;
+    };
+    std::make_heap(candidates.begin(), candidates.end(), older);
+    QVector<const Book *> recent;
+    while (!candidates.isEmpty() && recent.size() < capacity) {
+        std::pop_heap(candidates.begin(), candidates.end(), older);
+        const auto *book = candidates.takeLast();
+        if (available(*book))
+            recent.append(book);
+    }
+    return recent;
+}
+
 int Index::visibleCount() const
 {
     int count = 0;
@@ -214,15 +229,8 @@ int Index::visibleCount() const
     return count;
 }
 
-int Index::folderBooks(const QString &folder) const
-{
-    int count = 0;
-    for (const auto &book : books)
-        count += !book.hidden && book.folder == folder;
-    return count;
-}
-
-Index::Plan Index::plan(const QString &folder, const QVector<Entry> &files) const
+Index::Plan Index::plan(const QString &folder, const QVector<Entry> &files,
+                        const QString &subtree) const
 {
     Plan result;
     QSet<QString> present;
@@ -234,7 +242,8 @@ Index::Plan Index::plan(const QString &folder, const QVector<Entry> &files) cons
             result.read.append(file);
     }
     for (const auto &book : books)
-        if (book.folder == folder && !present.contains(book.key))
+        if (book.folder == folder && (subtree.isEmpty() || book.key.startsWith(subtree + '/'))
+            && !present.contains(book.key))
             result.removed.append(book.key);
     return result;
 }

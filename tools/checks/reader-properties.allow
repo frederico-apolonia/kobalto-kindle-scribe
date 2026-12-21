@@ -1,0 +1,6 @@
+# source-checks.cmake checks quoted reader_* names in first-party C and C++.
+# Keep the Qt property keys in WidgetTheme. Use typed access elsewhere.
+# Each line is `name|meaning`. Remove a line when its last use goes.
+reader_dark|Reader window or modal: dark theme on. Theming and refresh read it from the nearest ancestor.
+reader_native_colors|Native keyboard frame: Nickel paints it, so theming leaves its colours alone.
+reader_waiting|KOSync diagnostic field: the reader was waiting for the sync. Not a property.

@@ -2,12 +2,15 @@
 #include <functional>
 #include <memory>
 #include <QImage>
-#include "reading/sleep_screen.h"
 #include <QRect>
+#include <QWidget>
 class QDialog;
-class QWidget;
 
 namespace kobalt {
+namespace sleep {
+struct Snapshot;
+}
+
 class WindowPresentation
 {
 public:
@@ -23,7 +26,12 @@ public:
 
     // The host owns the frame until its native sleep view closes. Failure
     // leaves the stock sleep screen in place. Native unlocking stays with the host.
-    virtual bool presentSleepScreen(QImage, Qt::ScreenOrientation) { return false; }
+    // A clean transition requests one flashing refresh when the frame reaches the display.
+    virtual bool presentSleepScreen(QImage, Qt::ScreenOrientation, bool clean = false)
+    {
+        Q_UNUSED(clean);
+        return false;
+    }
 
     // Updates an existing sleep frame only. Never creates a view after wake.
     virtual bool updateSleepScreen(QImage, const QRect &) { return false; }
@@ -37,6 +45,21 @@ public:
     // The continuation accepts the dialog. The host keeps the appropriate
     // backing store covered while that continuation installs its reader.
     virtual void acceptHandoff(QDialog &dialog, const std::function<void()> &accept) = 0;
+
+    // The reader shows and hides itself only through these, whether it is
+    // its own window or a page inside another window. A host can decide what
+    // each step means for the window around it.
+    // Shows the reader again, after sleep or for a save notice.
+    virtual void showReader(QWidget *reader, bool fullScreen)
+    {
+        if (fullScreen)
+            reader->showFullScreen();
+        else
+            reader->show();
+    }
+
+    // Hides the reader for sleep, once its sleep frame has been handed over.
+    virtual void hideReader(QWidget *reader) { reader->hide(); }
 };
 
 using PresentationFactory = std::function<std::unique_ptr<WindowPresentation>(QWidget *)>;

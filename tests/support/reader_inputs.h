@@ -3,25 +3,19 @@
 #include "assets/bundled_fonts.h"
 
 namespace kobalt::test {
-inline AssetBundle &readerAssets()
-{
-    static AssetBundle assets(QStringLiteral(KOBALT_TEST_ASSET_ROOT),
-                              QStringLiteral(KOBALT_VERSION));
-    return assets;
-}
+AssetBundle &readerAssets();
 
 inline QString alternateReadingFace()
 {
     return bundledFontFiles(readerAssets())
                     .contains(readerAssets().file("fonts/ebook-core/NV_Ancizar_Serif-Regular.ttf"))
             ? QStringLiteral("NV Ancizar Serif")
-            : QStringLiteral("NV Bitter");
+            : QStringLiteral("Amaron");
 }
 
 inline QString alternateReadingLabel()
 {
-    return alternateReadingFace() == QStringLiteral("NV Bitter") ? QStringLiteral("Bitter")
-                                                                 : QStringLiteral("Ancizar Serif");
+    return fontDisplayName(alternateReadingFace());
 }
 
 inline QString headingReadingFace()
@@ -29,7 +23,7 @@ inline QString headingReadingFace()
     return bundledFontFiles(readerAssets())
                     .contains(readerAssets().file("fonts/ebook-core/NV_Legible_Next-Regular.ttf"))
             ? QStringLiteral("NV Legible Next")
-            : QStringLiteral("NV Bitter");
+            : QStringLiteral("Amaron");
 }
 
 inline FontCopies &readerFontCopies()

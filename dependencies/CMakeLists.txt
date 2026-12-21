@@ -50,7 +50,7 @@ if(APPLE)
 endif()
 
 function(kobalt_source name)
-    cmake_parse_arguments(source "NATIVE_ENGINE" "" "PATCHES" ${ARGN})
+    cmake_parse_arguments(source "" "" "PATCHES" ${ARGN})
     string(JSON url GET "${manifest}" "${name}" url)
     string(JSON hash GET "${manifest}" "${name}" sha256)
     if(KOBALT_SOURCE_ARCHIVES)
@@ -74,7 +74,7 @@ function(kobalt_source name)
         SOURCE_SUBDIR kobalt-no-project
         PATCH_COMMAND "${CMAKE_COMMAND}" "-DSOURCE=<SOURCE_DIR>"
             "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}" "-DPATCH_LIST=${CMAKE_BINARY_DIR}/${content}-patches.txt"
-            "-DNATIVE_ENGINE=${source_NATIVE_ENGINE}" -P "${CMAKE_CURRENT_SOURCE_DIR}/apply-patches.cmake")
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/apply-patches.cmake")
     FetchContent_MakeAvailable(${content})
     set(${name}_source "${${content}_SOURCE_DIR}" PARENT_SCOPE)
 endfunction()
@@ -94,7 +94,9 @@ function(kobalt_library name)
     if(lib_AUTOTOOLS)
 set(host)
         set(cc "${CMAKE_C_COMPILER}")
-        set(cflags "-fPIC ${CMAKE_C_FLAGS}")
+        # Explicit CFLAGS suppress Autoconf's default -O2. Keep that optimization
+        # before caller flags so an intentional override still takes precedence.
+        set(cflags "-fPIC -O2 ${CMAKE_C_FLAGS}")
         if(ANDROID)
             set(host --host=aarch64-linux-android)
             string(APPEND cc " --target=${CMAKE_C_COMPILER_TARGET}")
@@ -110,7 +112,7 @@ set(host)
             DOWNLOAD_COMMAND "" UPDATE_COMMAND ""
             CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env ${environment}
                 "CC=${cc}" "AR=${CMAKE_AR}" "RANLIB=${CMAKE_RANLIB}" "CFLAGS=${cflags}"
-                sh <SOURCE_DIR>/configure "--prefix=${prefix}" --disable-shared --enable-static --with-pic ${host}
+                sh <SOURCE_DIR>/configure "--prefix=${prefix}" --disable-shared --enable-static --with-pic ${host} ${lib_OPTIONS}
             BUILD_COMMAND "${CMAKE_COMMAND}" -E env ${environment} "${MAKE_EXECUTABLE}" -j "${KOBALT_DEPENDENCY_JOBS}" ${lib_MAKE_OPTIONS}
             INSTALL_COMMAND "${CMAKE_COMMAND}" -E env ${environment} "${MAKE_EXECUTABLE}" install ${lib_MAKE_OPTIONS}
             BUILD_BYPRODUCTS "${prefix}/lib/${lib_ARCHIVE}"
@@ -128,19 +130,18 @@ set(host)
     endif()
 endfunction()
 
-foreach(name freetype harfbuzz fribidi utf8proc libjpeg-turbo xxhash libunibreak koreader-base)
+if(KOBALT_KINDLE)
+    kobalt_source(libmobi PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/libmobi-ordt-labels.patch")
+    kobalt_library(libmobi AUTOTOOLS ARCHIVE libmobi.a OPTIONS --disable-encryption --disable-xmlwriter --without-zlib MAKE_OPTIONS SUBDIRS=src)
+endif()
+
+kobalt_source(freetype PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/freetype-woff2-size.patch")
+foreach(name brotli libwebp harfbuzz fribidi utf8proc libjpeg-turbo xxhash libunibreak md4c koreader-base)
     kobalt_source(${name})
 endforeach()
 set(svg_patches "${koreader-base_source}/thirdparty/lunasvg")
 kobalt_source(lunasvg PATCHES "${svg_patches}/cmake_tweaks.patch" "${svg_patches}/extended.patch"
     "${svg_patches}/pkgconfig.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/lunasvg-resource-limits.patch")
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/crengine-patches.txt" engine_patches)
-list(TRANSFORM engine_patches PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/patches/")
-if(APPLE OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING AND NOT ANDROID))
-    set(engine_options NATIVE_ENGINE)
-endif()
-kobalt_source(crengine ${engine_options} PATCHES ${engine_patches})
-
 # Android builds pinned libpng. The Mac reuses libpng from its Qt SDK and Kobo
 # from its prepared SDK, so Kobo keeps the same libpng ABI as Qt; cache.cmake
 # finds those. Qt itself is never configured here.
@@ -159,8 +160,13 @@ else()
         "Name: libpng\nDescription: libpng from the SDK\nVersion: ${KOBALT_PNG_VERSION}\nLibs: ${png} -lz\nCflags: -I${png_include}\n" @ONLY)
 endif()
 file(CONFIGURE OUTPUT "${prefix}/lib/pkgconfig/zlib.pc" CONTENT "Name: zlib\nDescription: SDK zlib\nVersion: 1\nLibs: -lz\n" @ONLY)
-kobalt_library(freetype ARCHIVE libfreetype.a DEPENDS ${png_dependency} OPTIONS -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BZIP2=ON
-    -DFT_DISABLE_BROTLI=ON -DFT_DISABLE_HVF=ON -DFT_DISABLE_PNG=OFF "-DPNG_LIBRARY=${png}" "-DPNG_PNG_INCLUDE_DIR=${png_include}")
+kobalt_library(brotli ARCHIVE libbrotlidec.a OPTIONS -DBROTLI_BUILD_TOOLS=OFF)
+kobalt_library(libwebp ARCHIVE libwebpdecoder.a OPTIONS -DWEBP_BUILD_ANIM_UTILS=OFF
+    -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF
+    -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF
+    -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF)
+kobalt_library(freetype ARCHIVE libfreetype.a DEPENDS dep-brotli ${png_dependency} OPTIONS -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BZIP2=ON
+    -DFT_REQUIRE_BROTLI=ON "-DBROTLIDEC_LIBRARIES=${prefix}/lib/libbrotlidec.a" "-DBROTLIDEC_INCLUDE_DIRS=${prefix}/include" -DFT_DISABLE_HVF=ON -DFT_DISABLE_PNG=OFF "-DPNG_LIBRARY=${png}" "-DPNG_PNG_INCLUDE_DIR=${png_include}")
 kobalt_library(harfbuzz ARCHIVE libharfbuzz.a DEPENDS dep-freetype OPTIONS -DHB_BUILD_UTILS=OFF
     -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF -DHB_HAVE_FREETYPE=ON)
 kobalt_library(fribidi AUTOTOOLS ARCHIVE libfribidi.a MAKE_OPTIONS SUBDIRS=lib)
@@ -169,11 +175,8 @@ kobalt_library(libjpeg-turbo ARCHIVE libjpeg.a OPTIONS -DENABLE_SHARED=OFF -DENA
     -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF)
 kobalt_library(xxhash ARCHIVE libxxhash.a SUFFIX /cmake_unofficial OPTIONS -DXXHASH_BUILD_XXHSUM=OFF)
 kobalt_library(libunibreak AUTOTOOLS ARCHIVE libunibreak.a)
+kobalt_library(md4c ARCHIVE libmd4c-html.a OPTIONS -DBUILD_MD2HTML_EXECUTABLE=OFF)
 kobalt_library(lunasvg ARCHIVE liblunasvg.a OPTIONS "-DXTENDED_DIR=${svg_patches}/xtended" -DLUNASVG_BUILD_EXAMPLES=OFF)
-kobalt_library(crengine NO_INSTALL ARCHIVE libcrengine.a DEPENDS dep-freetype dep-harfbuzz dep-fribidi
-    dep-utf8proc dep-libjpeg-turbo dep-xxhash dep-libunibreak dep-lunasvg OPTIONS
-    -DAUTO=OFF -DFREETYPE=ON -DHARFBUZZ=ON -DLIBPNG=ON -DLIBJPEG=ON -DGIF=ON -DLUNASVG=ON
-    -DZLIB=ON -DUTF8PROC=ON -DFRIBIDI=ON -DLIBUNIBREAK=ON -DMATHML=ON)
 if(ANDROID)
     kobalt_source(openssl PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/openssl-android-libraries.patch")
     find_program(PERL_EXECUTABLE perl REQUIRED)
