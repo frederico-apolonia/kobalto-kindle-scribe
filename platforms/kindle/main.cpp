@@ -92,7 +92,7 @@ public:
                      [this, light] { return kindle::readerServices(light, sleepScreen, configFolder()); },
                      [](Qt::ScreenOrientation) {}),
           store(configFolder(), std::make_shared<library::LocalSource>()) {
-        setWindowTitle("Kobalt");
+        setWindowTitle("Kobalto");
         QPalette colors;
         colors.setColor(QPalette::Window, Qt::white);
         colors.setColor(QPalette::WindowText, Qt::black);

@@ -1,63 +1,9 @@
-<p align="center">
-  <img src="assets/kobalt.svg" alt="Kobalt" width="320" height="208">
-</p>
+> This project is a fork of [Kobalt by Nico Verbruggen](https://github.com/nicoverbruggen/kobalt).
 
-**Kobalt is an EPUB reader with a Qt reading interface. Its rendering engine is [Blaze](doc/engines.md), Kobalt’s fork of CREngine, which is optimized for low-power, single core ARM chips.**
+# Kobalto
 
-The reader UI is its own thing, and it comes with a library organization option for platforms where integration with existing library features isn't possible. On Android, for example, it runs as a standalone app, and on Kobo it runs somewhat integrated into Kobo's own OS.
+A personal port of Kobalt, an EPUB reader, to a jailbroken Kindle Scribe (2022), with touch and Wacom pen input. It is not affiliated with or supported by the original project: please do not report problems with it there.
 
-### Which platforms are currently supported?
+There are no releases. To build and install it yourself, see [Kobalto on the Kindle Scribe](doc/kindle.md).
 
-- **Kobo** (the primary platform; Kobo OS 4.x and Kobo OS 6.x beta)
-
-### Which platforms are currently experimental?
-
-- **Android** (see also [building for Android](doc/building.md#android))
-- **PocketBook** (universal ARM)
-- **Kindle** (jailbroken devices only)
-- **macOS and Linux** (for desktop development and testing)
-
-See the [device support list](doc/device-support.md) for compatible models and platform requirements.
-
-### Desktop development
-
-Follow the [macOS setup guide](doc/building.md#mac) or the [Linux setup guide](doc/building.md#linux). Once the prerequisites are installed, run `./start.sh` from the repository root and choose **Build and launch desktop**. The build guide also covers building and running tests from the terminal.
-
-## Installing and removing Kobalt
-
-The easiest way to install is via [the website](https://kobalt.nicoverbruggen.be). If you are interested in manually installing Kobalt, please read the [installation instructions](doc/installation.md).
-
-> [!TIP]
-> If you are using a Kobo or Android device, you can also go to **Settings > About > Manage updates...** and check for updates there. This feature was added in v1.0 beta 11, if you have an earlier version you will need to use the website.
-
-## Issues and contributions
-
-This repository contains Kobalt's public source. Report bugs via the [Discussions](https://github.com/nicoverbruggen/kobalt/discussions) tab here on GitHub. Issues are reserved for contributors for managing the project.
-
-If you have a sample book that exhibits an issue, please attach it if you are permitted to do so, this can help find issues more quickly.
-
-## Publishing a fork
-
-The name *Kobalt* is reserved for the original project. To avoid confusion, I ask you to give your app a different name before publishing a direct fork or another EPUB reader based on this project. If you are releasing a fork, please identify your app as a fork of Kobalt on its about screen and at the top of its README.
-
-Include a link to [the original Kobalt repository](https://github.com/nicoverbruggen/kobalt) in the README notice, too. This way people can find their way back to the original.
-
-## Acknowledgements
-
-For a complete list, please check out [the acknowledgements](doc/acknowledgements.md) document.
-
-### KOReader
-
-[KOReader](https://koreader.rocks/) is an amazing piece of software, and some of its source is used (the renderer, for example) to make this project possible. A big thanks to the contributors of KOReader. If you feel like Kobalt is too limited in its features, you probably want to be using that instead of this.
-
-## Disclaimers
-
-1. This project is not affiliated with Rakuten Kobo Inc., the tolino alliance, PocketBook International SA, Amazon, or Google LLC. Kobo, tolino, PocketBook, Kindle and Android are trademarks of their respective owners.
-2. The creator of Kobalt does not encourage or endorse the removal of DRM, and Kobalt does not allow for it. Kobalt only opens DRM-free books. Support your favorite author by purchasing their books.
-3. This project was made with the help of agentic engineering with models from OpenAI and Anthropic. I would not have been able to make this project otherwise. Instructions intended for agents are included in [AGENTS.md](AGENTS.md).
-
-## License
-
-Like KOReader, this project is available under an open source license. Kobalt's own source code uses the MIT license in [LICENSE](LICENSE). Blaze and its changes to CREngine use GNU GPL v2 or later, and Qt patches use Qt's licenses. Third-party code and assets retain their own licenses and notices.
-
-The combined package includes GPL and AGPL code and is distributed under GNU AGPL v3, without warranty. Binary releases include the corresponding source and dependency sources.
+For Kobo and the other platforms, use [the original Kobalt](https://github.com/nicoverbruggen/kobalt). For licenses and credits, see [LICENSE](LICENSE) and [the acknowledgements](doc/acknowledgements.md).

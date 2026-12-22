@@ -1,14 +1,16 @@
-# Kobalt on the Kindle Scribe
+# Kobalto on the Kindle Scribe
 
-An unofficial standalone port of the Kobalt reader to a jailbroken Kindle Scribe. It was built and verified on a Scribe (2022, Bellatrix3 / MediaTek, ARMv7 hard-float, glibc 2.35) running firmware 5.18.6. Other Kindles are untested. Kobalt installs beside KOReader, never replaces or patches it, and does not depend on it.
+Kobalto is a fork of [Kobalt by Nico Verbruggen](https://github.com/nicoverbruggen/kobalt). Code paths, the binary, install folders and `KOBALT_*` variables keep their original names, so upstream changes merge cleanly.
+
+An unofficial standalone port of the Kobalt reader to a jailbroken Kindle Scribe. It was built and verified on a Scribe (2022, Bellatrix3 / MediaTek, ARMv7 hard-float, glibc 2.35) running firmware 5.18.6. Other Kindles are untested. Kobalto installs beside KOReader, never replaces or patches it, and does not depend on it.
 
 The port is its own platform under `platforms/kindle/`. It reuses the shared reader, library and interface code and adds the pieces a Kindle needs: a display and input plugin, a launcher that takes the screen from the Amazon UI and always gives it back, a front-light and battery adapter and a sleep screen. The reader, library, keyboard and build rules are upstream's: this host sits on `src/hosts/shared` and `cmake/reader_device.cmake`, as the other hosts do.
 
 ## What works
 
-- The Kobalt library (home, list and cover grid, search, sort, folders) and the reader with all of its settings.
+- The Kobalto library (home, list and cover grid, search, sort, folders) and the reader with all of its settings.
 - Touch and the Wacom pen. The pen taps, turns pages, drags and selects text like a finger. Palm contacts are cancelled.
-- Automatic rotation between the two portrait orientations. The Amazon UI turns the framebuffer to follow the device (`/sys/class/graphics/fb0/rotate`: 3 with the device upright, 1 upside down) and the display turns with it, but the touch panel does not. Kobalt flips its picture when the device's pose and that rotation call for it, and flips touch exactly when the device is upside down, so it starts right whichever way the Amazon UI was turned when it was opened.
+- Automatic rotation between the two portrait orientations. The Amazon UI turns the framebuffer to follow the device (`/sys/class/graphics/fb0/rotate`: 3 with the device upright, 1 upside down) and the display turns with it, but the touch panel does not. Kobalto flips its picture when the device's pose and that rotation call for it, and flips touch exactly when the device is upside down, so it starts right whichever way the Amazon UI was turned when it was opened.
 - Front light brightness and warmth, in the reader and on the library's Settings page.
 - Battery percentage and charging state, in the reader's menu, in the header and footer fields and in the library's header, next to the clock.
 - A Settings page in the library (More > Settings) with the front light, dark mode and the sleep screen choices, so none of them needs a book to be open.
@@ -18,7 +20,7 @@ The port is its own platform under `platforms/kindle/`. It reuses the shared rea
 - HTTPS. Qt links OpenSSL 3.5 and trusts the Kindle's own CA bundle (`/etc/ssl/certs/ca-certificates.crt`). A fetch of `github.com`, `example.com` and `letsencrypt.org` succeeds. The KOReader sync client builds with TLS; it has not been tried against a sync server.
 - Starting from the Library (a script entry with a cover), and exiting back to the Amazon UI.
 
-Not available yet, or not supported: dictionary downloads (the shared download manager is in place and TLS works, but it has not been tried on the device), the browser, page-turn animations, library folder picking (Kobalt reads one folder), and any Kindle other than the Scribe 2022.
+Not available yet, or not supported: dictionary downloads (the shared download manager is in place and TLS works, but it has not been tried on the device), the browser, page-turn animations, library folder picking (Kobalto reads one folder), and any Kindle other than the Scribe 2022.
 
 ## How it fits together
 
@@ -26,9 +28,9 @@ Not available yet, or not supported: dictionary downloads (the shared download m
 | --- | --- | --- |
 | `kobalt` | `platforms/kindle/*.cpp` | The application: window, library, reader, host services. |
 | `libqkindlefb.so` | `platforms/kindle/display/` | A Qt QPA plugin (platform `kindlefb`). Draws the window into the framebuffer through FBInk, decodes the touch, pen and accelerometer devices, and pauses output while the device sleeps. |
-| `fbguard` | `platforms/kindle/display/fbguard.c` | Saves the framebuffer before Kobalt starts and puts it back when it ends. |
+| `fbguard` | `platforms/kindle/display/fbguard.c` | Saves the framebuffer before Kobalto starts and puts it back when it ends. |
 | `kobalt.sh` | `platforms/kindle/package/` | The launcher. See [Takeover and recovery](#takeover-and-recovery). |
-| `library-entry.sh` | `platforms/kindle/package/` | The Library script entry, installed as `Kobalt.sh`. |
+| `library-entry.sh` | `platforms/kindle/package/` | The Library script entry, installed as `Kobalto.sh`. |
 
 Host services (`services.cpp`) supply the clock, battery, light, dictionaries, presentation and sleep screen that the shared reader asks of its host. `sleep_screen.cpp` holds the picture the panel keeps while the device sleeps; for the library it is built by upstream's `shell::librarySleepFrame` (the last opened book, in the chosen design). `display.cpp` answers the shared refresh requests (a clean redraw marks the window for the plugin). `lifecycle.cpp` listens to powerd (`lipc-wait-event`) for sleep and wake. `light_device.cpp` drives the front light through powerd.
 
@@ -54,7 +56,7 @@ Inputs (paths are yours to choose):
 | `KINDLE_QT` | An empty directory that `sdk/build-qt.sh` fills with `host/` and `install/`. Qt 6.11.3 (the `qtbase` checkout used is `5a1194b2d368e2d72c230205c464b04a2f23eccd`). |
 | `KINDLE_QTSENSORS` | Install prefix of `qtsensors` 6.11.3, built against that Qt with the same toolchain file and `QT_HOST_PATH=$KINDLE_QT/host`. The reader's orientation code includes `QOrientationSensor`. |
 | `KINDLE_OPENSSL` | OpenSSL 3.5 (an LTS release; 3.5.9 was used) cross-built for the Kindle by `sdk/build-openssl.sh`, installed into this empty directory. Qt links it for TLS. |
-| `KINDLE_SYSROOT_LIBS` | An empty directory that step 6 fills with a copy of `KINDLE_SYSROOT` plus zlib and libpng as static libraries. The Kobalt build uses this one as its sysroot. |
+| `KINDLE_SYSROOT_LIBS` | An empty directory that step 6 fills with a copy of `KINDLE_SYSROOT` plus zlib and libpng as static libraries. The Kobalto build uses this one as its sysroot. |
 | `KINDLE_FBINK` | A FBInk tree with `Release/libfbink.a` built for the Kindle (revision `13872c0` was used). |
 
 1. Build the builder image: `docker build --platform linux/arm64 -f platforms/kindle/sdk/builder.Dockerfile -t kobalt-kindle-builder platforms/kindle/sdk`. The next steps run in it.
@@ -64,7 +66,7 @@ Inputs (paths are yours to choose):
    KINDLE_SYSROOT=... KINDLE_OPENSSL_SRC=.../openssl-3.5.9 KINDLE_OPENSSL=... platforms/kindle/sdk/build-openssl.sh
    ```
 
-   Its default certificate store is `/etc/ssl`, where the Kindle keeps its own CA bundle, so no certificates ship with Kobalt.
+   Its default certificate store is `/etc/ssl`, where the Kindle keeps its own CA bundle, so no certificates ship with Kobalto.
 3. Build Qt. `sdk/build-qt.sh` expects the Qt source at `/src`, the output at `/build`, OpenSSL at `/ossl`, the toolchain file at `/toolchain.cmake` and the sysroot at `/kindle-sysroot`:
 
    ```sh
@@ -94,7 +96,7 @@ Inputs (paths are yours to choose):
    KINDLE_SYSROOT=... KINDLE_SYSROOT_LIBS=... KINDLE_ZLIB_SRC=.../zlib-1.3.1 KINDLE_PNG_SRC=.../libpng-1.6.59 \
      platforms/kindle/sdk/build-sysroot-libs.sh
    ```
-7. Build Kobalt, from the repository root, with the sysroot copy as `KINDLE_SYSROOT`:
+7. Build Kobalto, from the repository root, with the sysroot copy as `KINDLE_SYSROOT`:
 
    ```sh
    KINDLE_SYSROOT=$KINDLE_SYSROOT_LIBS KINDLE_QT=... KINDLE_QTSENSORS=... KINDLE_FBINK=... platforms/kindle/sdk/build.sh
@@ -122,15 +124,15 @@ Install under `/mnt/us/kobalt` (user storage, so it survives firmware updates an
   plugins/tls/libqopensslbackend.so  (and libqcertonlybackend.so)
 ```
 
-Make `kobalt`, `kobalt.sh` and `fbguard` executable. Copy `library-entry.sh` to `/mnt/us/documents/Kobalt.sh`. It is a Library script entry with the same header as KOReader's; it appears in the Library as "Kobalt", with a cover. Tap it to start Kobalt.
+Make `kobalt`, `kobalt.sh` and `fbguard` executable. Copy `library-entry.sh` to `/mnt/us/documents/Kobalto.sh`. It is a Library script entry with the same header as KOReader's; it appears in the Library as "Kobalto", with a cover. Tap it to start Kobalto.
 
-Books are read from `/mnt/us/books` (the folder the entry passes as `KOBALT_LIBRARY`). KOReader can open the same folder; each reader keeps its own reading positions. Kobalt never modifies a book. Its own data lives in `/mnt/us/kobalt/state` and its log in `/mnt/us/kobalt/kobalt.log`.
+Books are read from `/mnt/us/books` (the folder the entry passes as `KOBALT_LIBRARY`). KOReader can open the same folder; each reader keeps its own reading positions. Kobalto never modifies a book. Its own data lives in `/mnt/us/kobalt/state` and its log in `/mnt/us/kobalt/kobalt.log`.
 
-`platforms/kindle/deploy.sh` installs a build over SSH into a reading install and a separate development copy (`/mnt/us/kobalt-dev`) and promotes one to the other; its header describes the commands. It refuses to run while a Kobalt is running.
+`platforms/kindle/deploy.sh` installs a build over SSH into a reading install and a separate development copy (`/mnt/us/kobalt-dev`) and promotes one to the other; its header describes the commands. It refuses to run while a Kobalto is running.
 
 ## Takeover and recovery
 
-`kobalt.sh` refuses to start while KOReader runs or another Kobalt holds `/var/tmp/kobalt-display.lock`. It then reads the accelerometer, disables the Amazon pillow overlay, freezes the window manager and the volume daemon (`SIGSTOP`, as KOReader does), snapshots the framebuffer with `fbguard` and runs Kobalt. The Amazon framework keeps running, because powerd ignores the power button while `lab126_gui` is stopped.
+`kobalt.sh` refuses to start while KOReader runs or another Kobalto holds `/var/tmp/kobalt-display.lock`. It then reads the accelerometer, disables the Amazon pillow overlay, freezes the window manager and the volume daemon (`SIGSTOP`, as KOReader does), snapshots the framebuffer with `fbguard` and runs Kobalto. The Amazon framework keeps running, because powerd ignores the power button while `lab126_gui` is stopped.
 
 On every exit path (normal exit, a crash, `SIGTERM`) the launcher restores the framebuffer, thaws the UI, re-enables pillow, removes the lock and the leftover `/tmp/kobalt-assets-*` folders, and reaps the power-event listeners. A deadman started in its own session watches the launcher and thaws the UI at once if the launcher dies without restoring (for example `SIGKILL`). The launcher reaps any deadman left by an earlier session when it starts. A crash prints a backtrace and the module map to `kobalt.log`.
 
@@ -172,7 +174,7 @@ Nothing below touches the display or the Amazon UI. Run `kobalt` directly with `
 | `KOBALT_KINDLE_TRACE=1` | Logs touch, mouse and tablet events (each touch with its raw and logical position), and the battery reading. |
 | `KOBALT_KINDLE_ACCEL=U\|D` | Forces the start-up orientation (portrait or inverted portrait, relative to the panel) instead of working it out from the accelerometer. |
 
-Run these on the device from a copy in `/tmp` if Kobalt is also running live, because a running executable cannot be replaced. Keep `/tmp` in mind: it is a 64 MB RAM disk shared with the system.
+Run these on the device from a copy in `/tmp` if Kobalto is also running live, because a running executable cannot be replaced. Keep `/tmp` in mind: it is a 64 MB RAM disk shared with the system.
 
 ## Things the device taught us
 
@@ -188,6 +190,6 @@ Run these on the device from a copy in `/tmp` if Kobalt is also running live, be
 
 - The first scan of a newly added folder crashed twice during development and could not be reproduced afterwards. A crash now leaves a backtrace in `kobalt.log`.
 - One earlier session hung until the device was rebooted. The cause is unknown.
-- Suspend with a finger or the pen down, ten consecutive sleep cycles, the cover (hall sensor) event and USB with Kobalt running were not exercised.
+- Suspend with a finger or the pen down, ten consecutive sleep cycles, the cover (hall sensor) event and USB with Kobalto running were not exercised.
 - The sleep screen exists only inside a book. With the library open, the screen is left as it is.
 - The device's SSH server from KOReader is a passwordless root shell on the local network. Turn it off when not developing.
