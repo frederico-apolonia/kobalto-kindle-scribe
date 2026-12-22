@@ -26,8 +26,9 @@ target_compile_definitions(kobalt_app PRIVATE KOBALT_KINDLE)
 # runtime) and plugins/sqldrivers come from the Qt SDK.
 set(package "${CMAKE_CURRENT_BINARY_DIR}/package")
 add_custom_command(OUTPUT "${package}/assets/manifest.json"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${package}/assets"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_BINARY_DIR}/bin/assets" "${package}/assets"
-    DEPENDS kindle-assets VERBATIM)
+    DEPENDS "${CMAKE_BINARY_DIR}/bin/assets/manifest.json" kindle-assets VERBATIM)
 set(staged "${package}/assets/manifest.json")
 add_custom_command(OUTPUT "${package}/kobalt"
     COMMAND "${CMAKE_STRIP}" -o "${package}/kobalt" "$<TARGET_FILE:kobalt_kindle>"

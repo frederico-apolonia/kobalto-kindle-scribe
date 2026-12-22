@@ -295,7 +295,7 @@ private:
         };
         using Option = library::LibraryView::HostOption;
         QVector<Option> options;
-        options.append({"dark", strings::get("reader.dark_mode"), strings::get("settings.dark_description"), {}, {},
+        options.append({"dark", strings::get("settings.dark_mode"), strings::get("settings.dark_mode_subtitle"), {}, {},
                         [this] { return controller.preferences().value("dark_mode").toBool(false) ? 1 : 0; },
                         [this](int on) {
                             editPreferences([on](QJsonObject &preferences) { preferences["dark_mode"] = on != 0; });
