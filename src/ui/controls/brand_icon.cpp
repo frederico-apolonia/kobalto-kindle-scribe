@@ -9,6 +9,7 @@
 #include <QPainterPath>
 #include <cmath>
 #include <QtMath>
+#include "support/strings.h"
 #include "brand_wordmark.h"
 
 namespace kobalt::ui {
@@ -29,10 +30,16 @@ void paintBrandIcon(QPainter &painter, const QRectF &bounds, const QColor &ink)
 
 void paintBrandSplash(QPainter &painter, const QPointF &center, qreal scale, const QColor &ink)
 {
-    static const QPainterPath wordmark = brandWordmark();
+    // The original outlines, or a fork's own name in the brand face at their size and baseline.
+    const QString name = strings::get("app.wordmark");
+    QPainterPath wordmark;
+    if (name == QStringLiteral("Kobalt"))
+        wordmark = brandWordmark();
+    else
+        wordmark.addText(0, 175, brandFont(54), name);
     namespace opening = metrics::opening;
     const auto text = wordmark.boundingRect();
-    // The asset outlines use a 54 px font with its baseline at y=175.
+    // The wordmark uses a 54 px font with its baseline at y=175.
     // Match the loading label's rounded font size and centered text bitmap.
     const qreal fontPixels = qMax(1, qRound(opening::brandText * scale));
     const qreal textScale = fontPixels / 54;

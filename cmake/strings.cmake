@@ -16,6 +16,16 @@ function(kobalt_generate_strings input output)
         endif()
         set(key "${CMAKE_MATCH_1}")
         set(value "${CMAKE_MATCH_2}")
+        # A fork ships under its own name, because Kobalt is reserved for the original project. It sets
+        # KOBALT_APP_NAME, which renames the values here and leaves assets/en.strings as upstream writes it. The
+        # About screen's credit line then says what the app is a fork of.
+        if(KOBALT_APP_NAME)
+            if(key STREQUAL "about.made_with")
+                set(value "\"A fork of Kobalt, made with\"")
+            else()
+                string(REPLACE "Kobalt" "${KOBALT_APP_NAME}" value "${value}")
+            endif()
+        endif()
         if(key IN_LIST keys)
             message(FATAL_ERROR "Duplicate UI string key at ${input}:${line_number}: ${key}")
         endif()
@@ -63,7 +73,7 @@ function(kobalt_add_strings input source_dir output)
     set(stamp "${CMAKE_CURRENT_BINARY_DIR}/strings.checked")
     add_custom_command(OUTPUT "${stamp}" BYPRODUCTS "${output}"
         COMMAND "${CMAKE_COMMAND}" "-DINPUT=${input}" "-DOUTPUT=${output}"
-            "-DSOURCE_DIR=${source_dir}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
+            "-DSOURCE_DIR=${source_dir}" "-DKOBALT_APP_NAME=${KOBALT_APP_NAME}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}"
         COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
         DEPENDS "${input}" "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" ${sources}
         COMMENT "Checking UI strings" VERBATIM)

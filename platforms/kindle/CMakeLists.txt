@@ -11,6 +11,8 @@ if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES 
 endif()
 get_filename_component(KOBALT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(KOBALT_TARGET kindle)
+# This fork's name, shown wherever upstream shows its own (see cmake/strings.cmake).
+set(KOBALT_APP_NAME Kobalto)
 set(host_dir "${CMAKE_CURRENT_LIST_DIR}")
 # The scribe host: no document pickers, its own power events (lipc-wait-event), display and pen/touch plugin.
 set(adapters main.cpp services.cpp lifecycle.cpp light_device.cpp sleep_screen.cpp display.cpp)

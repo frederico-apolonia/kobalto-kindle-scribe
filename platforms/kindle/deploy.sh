@@ -2,7 +2,7 @@
 # Installs Kobalt builds on a Kindle over SSH, as two installations: the one you read with and a development copy.
 #
 #   /mnt/us/kobalt       reading install. Changes only through `promote` and `rollback`.
-#   /mnt/us/kobalt-dev   development install ("Kobalt Dev" in the Library), with its own state and log.
+#   /mnt/us/kobalt-dev   development install ("Kobalto Dev" in the Library), with its own state and log.
 #   /mnt/us/kobalt-prev  the app files `promote` replaced, kept for `rollback`.
 #
 # Usage: platforms/kindle/deploy.sh <command>
@@ -40,7 +40,7 @@ require_idle() {
     remote true 2>/dev/null ||
         { echo "deploy: cannot reach the Kindle at $HOST:$PORT (asleep, Wi-Fi off, or SSH disabled)" >&2; exit 1; }
     remote '[ ! -d /var/tmp/kobalt-display.lock ] && ! pgrep -x kobalt >/dev/null' ||
-        { echo "deploy: a Kobalt is running on the Kindle; exit it first (More > Exit Kobalt)" >&2; exit 1; }
+        { echo "deploy: a Kobalt is running on the Kindle; exit it first (More > Exit Kobalto)" >&2; exit 1; }
 }
 
 case "${1:-}" in
