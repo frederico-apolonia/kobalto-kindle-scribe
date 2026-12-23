@@ -1,33 +1,22 @@
 #include "services.h"
 #include "device.h"
-#include "network.h"
-#include "dictionary.h"
 #include "dictionaries/stardict.h"
-#include "ui/style/fonts.h"
-#include "ui/controls/keyboard.h"
 #include "support/strings.h"
-#include <QKeyEvent>
+#include "ui/controls/keyboard.h"
+#include "ui/style/fonts.h"
 #include <QDir>
-#include <QGuiApplication>
-#include <QApplication>
-#include <QWindow>
-#include <QScreen>
+#include <QKeyEvent>
 #include <QTime>
 #include <QWidget>
 
 namespace kobalt::kindle {
 namespace {
-bool hasPageButtons()
-{
-    return qApp && qApp->property("kobalt.pageButtons").toBool();
-}
-
 class Presentation final : public WindowPresentation
 {
 public:
     explicit Presentation(std::shared_ptr<Device> device) : device(std::move(device)) { }
 
-    // The host window owns page keys. Show the reader inside its canvas on wake.
+    // Show the reader inside the host window's canvas on wake.
     void showReader(QWidget *reader, bool) override { reader->show(); }
 
     void pauseBackground(bool) override { }
@@ -38,21 +27,18 @@ public:
 
     bool supportsSleepScreen() const override { return true; }
 
-    bool presentSleepScreen(QImage frame, Qt::ScreenOrientation orientation, bool = false) override
+    // The display plugin turns the whole panel with the device, so the frame needs no rotation here.
+    bool presentSleepScreen(QImage frame, Qt::ScreenOrientation, bool = false) override
     {
-        sleepRotation = QGuiApplication::primaryScreen()->angleBetween(Qt::PortraitOrientation,
-                                                                       orientation);
-        return updateSleepScreen(std::move(frame), {});
+        if (frame.isNull())
+            return false;
+        device->setSleepFrame(std::move(frame));
+        return true;
     }
 
     bool updateSleepScreen(QImage frame, const QRect &) override
     {
-        if (frame.isNull())
-            return false;
-        if (sleepRotation)
-            frame = frame.transformed(QTransform().rotate(sleepRotation));
-        device->setSleepFrame(std::move(frame));
-        return true;
+        return !device->sleepFrame().isNull() && presentSleepScreen(std::move(frame), {});
     }
 
     void clearSleepScreen() override { device->setSleepFrame({}); }
@@ -61,28 +47,8 @@ public:
 
 private:
     std::shared_ptr<Device> device;
-    int sleepRotation = 0;
 };
 } // namespace
-
-int pageButtonDirection(int key)
-{
-    switch (key) {
-    case Qt::Key_F23:
-    case Qt::Key_F24:
-        if (!hasPageButtons())
-            return 0;
-        return key == Qt::Key_F23 ? 1 : -1;
-    case Qt::Key_VolumeDown:
-    case Qt::Key_PageDown:
-        return 1;
-    case Qt::Key_VolumeUp:
-    case Qt::Key_PageUp:
-        return -1;
-    default:
-        return 0;
-    }
-}
 
 QString userDictionaries(const QString &config)
 {
@@ -93,83 +59,32 @@ ReaderHostServices readerServices(std::shared_ptr<Device> device, const QString 
 {
     ReaderHostServices result;
     result.hardware.deviceName = QStringLiteral("Kindle");
-    result.lifecycle.showStockSleepScreen = false;
-    result.display.colorDisplay = [] {
-        const auto profile = qgetenv("KOBALT_KINDLE_DISPLAY_PROFILE");
-        return profile == "colorsoft300" || profile == "scribecolor300";
-    };
+    // The reader's back button returns to Kobalt's library; the library's More menu leaves the application.
+    result.display.backButtonLabel = strings::get("library.title");
+    // The Amazon screen saver is not available while Kobalt runs: the first design leaves the page as it is.
+    result.lifecycle.showStockSleepScreen = true;
+    // The Scribe panel is monochrome: colorDisplay stays unset.
     result.integrations.browserAvailable = [] { return false; };
-    result.integrations.openBrowser = [](const QUrl &url, QWidget *, BrowserMode) {
-        Q_UNUSED(url);
-        return false;
-    };
+    result.integrations.openBrowser = [](const QUrl &, QWidget *, BrowserMode) { return false; };
     result.lifecycle.clock = [] { return QTime::currentTime().toString("HH:mm"); };
-    result.hardware.battery = [device] { return device->state().battery; };
+    result.hardware.battery = [device] { return device->battery(); };
     result.hardware.observeBattery = [device](QObject *context, std::function<void()> changed) {
         QObject::connect(device.get(), &Device::batteryChanged, context, std::move(changed));
     };
-    result.hardware.observeWifi = [device](QObject *context,
-                                           std::function<void(WifiStatus)> changed) {
-        changed(device->state().wifi);
-        QObject::connect(device.get(), &Device::wifiChanged, context,
-                         [device, changed] { changed(device->state().wifi); });
-    };
-    // The Kindle reports only a connected device, so Bluetooth counts as on
-    // while one is connected.
-    result.hardware.observeBluetooth = [device](QObject *context,
-                                                std::function<void(BluetoothStatus)> changed) {
-        const auto status = [device] {
-            const bool connected = device->state().bluetoothConnected;
-            return BluetoothStatus{ connected, connected };
-        };
-        changed(status());
-        QObject::connect(device.get(), &Device::bluetoothChanged, context,
-                         [status, changed] { changed(status()); });
-    };
-    result.hardware.pageButtons = hasPageButtons;
-    result.hardware.buttonControls = [] {
-        return hasPageButtons() ? pageButtons::paging() : pageButtons::Buttons{};
-    };
+    result.hardware.pageButtons = [] { return false; };
     result.hardware.reverseLandscapeButtons = [] { return false; };
-    result.hardware.pageButtonDirection = [](QKeyEvent *event) {
-        return pageButtonDirection(event->key());
-    };
+    result.hardware.pageButtonDirection = [](QKeyEvent *) { return 0; };
     result.display.fontFamilies = [] { return QStringList{}; };
     result.display.uiFont = [] { return ui::interfaceFont(); };
-    result.lifecycle.suspended = [device] { return device->state().sleeping; };
-    result.hardware.lightAvailable = [device] { return device->state().hasLight(); };
-    result.display.rotatesReaderCanvas = true;
-    result.lifecycle.readerStandbySupported = true;
+    result.lifecycle.suspended = [device] { return device->sleeping(); };
+    result.hardware.lightAvailable = [device] { return device->hasLight(); };
     result.integrations.kosyncSleepWake = true;
-    result.integrations.kosyncWifiControl = true;
-    auto networks = networkFactories(deviceCommands());
-    result.integrations.syncNetwork = std::move(networks.sync);
-    result.integrations.dictionaryWifiFallback = std::move(networks.dictionary);
     result.display.screenRefreshSupported = [] { return true; };
-    result.integrations.downloadableDictionaries = true;
-    result.display.animationSupport = [] {
-        return qApp && qApp->property("kobalt.swipeAvailable").toBool()
-                ? PageAnimationSupport::Supported
-                : PageAnimationSupport::Unavailable;
-    };
-    result.display.cancelAnimation = [] {
-        for (auto *surface : QApplication::topLevelWidgets()) {
-            if (surface->objectName() == QStringLiteral("kindleWindow")
-                && surface->windowHandle()) {
-                auto *window = surface->windowHandle();
-                window->setProperty("kobalt.pageTurnDirection", 0);
-                window->setProperty("kobalt.cancelAnimation",
-                                    !window->property("kobalt.cancelAnimation").toBool());
-            }
-        }
-    };
+    result.display.animationSupport = [] { return PageAnimationSupport::Unavailable; };
+    result.display.cancelAnimation = [] { };
     result.hardware.light = [device](QWidget *) { return makeLight(device); };
     result.integrations.dictionary = [path = userDictionaries(config)] {
-        auto native = installedDictionaries(QStringLiteral("/mnt/us/documents/dictionaries"),
-                                            qEnvironmentVariable("KOBALT_KINDLE_HOME")
-                                                    + "/data/kindle-dictionaries",
-                                            qgetenv("KOBALT_KINDLE_DICTIONARY_DEFAULTS"));
-        return std::make_unique<FolderDictionaries>(path, std::move(native));
+        return std::make_unique<FolderDictionaries>(path);
     };
     result.integrations.keyboard = ui::makeWidgetKeyboard;
     result.display.presentation = [device](QWidget *) {

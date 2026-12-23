@@ -1,5 +1,5 @@
 // Kindle Scribe evdev decoders with no Qt or Linux header dependency, so the same code runs in the QPA plugin and
-// in a host-side replay of raw captures (tools/replay_input.cpp).
+// in the host checks (tests/integration/kindle/qpa).
 //
 // Measured on firmware 5.18.6 (see the research note, Stage 3):
 //   touch  pt_mt          MT protocol B, 2 slots, X 0-1859 / Y 0-2479 = framebuffer pixels (identity mapping),
@@ -17,14 +17,15 @@ namespace kindleinput {
 
 constexpr std::uint16_t kEvSyn = 0, kEvKey = 1, kEvAbs = 3;
 constexpr std::uint16_t kSynReport = 0, kSynDropped = 3;
-constexpr std::uint16_t kAbsX = 0x00, kAbsY = 0x01, kAbsPressure = 0x18, kAbsDistance = 0x19, kAbsTiltX = 0x1a,
-                        kAbsTiltY = 0x1b;
-constexpr std::uint16_t kAbsMtSlot = 0x2f, kAbsMtPositionX = 0x35, kAbsMtPositionY = 0x36, kAbsMtToolType = 0x37,
-                        kAbsMtTrackingId = 0x39, kAbsMtPressure = 0x3a;
+constexpr std::uint16_t kAbsX = 0x00, kAbsY = 0x01, kAbsPressure = 0x18, kAbsDistance = 0x19,
+                        kAbsTiltX = 0x1a, kAbsTiltY = 0x1b;
+constexpr std::uint16_t kAbsMtSlot = 0x2f, kAbsMtPositionX = 0x35, kAbsMtPositionY = 0x36,
+                        kAbsMtToolType = 0x37, kAbsMtTrackingId = 0x39, kAbsMtPressure = 0x3a;
 constexpr std::uint16_t kBtnToolPen = 0x140, kBtnTouch = 0x14a;
 constexpr int kToolPalm = 2;
 
-struct RawEvent {
+struct RawEvent
+{
     std::uint16_t type;
     std::uint16_t code;
     std::int32_t value;
@@ -36,27 +37,36 @@ enum class Orientation { Unknown, PortraitUp, PortraitDown, LandscapeTopLeft, La
 inline Orientation orientationFromCode(int code)
 {
     switch (code) {
-    case 15: return Orientation::PortraitUp;        // upright
-    case 16: return Orientation::PortraitDown;      // upside down
-    case 17: return Orientation::LandscapeTopLeft;  // top edge toward the viewer's left
-    case 18: return Orientation::LandscapeTopRight; // top edge toward the viewer's right
-    default: return Orientation::Unknown;
+    case 15:
+        return Orientation::PortraitUp; // upright
+    case 16:
+        return Orientation::PortraitDown; // upside down
+    case 17:
+        return Orientation::LandscapeTopLeft; // top edge toward the viewer's left
+    case 18:
+        return Orientation::LandscapeTopRight; // top edge toward the viewer's right
+    default:
+        return Orientation::Unknown;
     }
 }
 
 // MT protocol B touch decoder. feed() returns true at SYN_REPORT when the frame holds changes; `points` then lists
 // every contact that is down (Pressed on its first frame, then Moved/Stationary) and the ones that just lifted.
-class TouchDecoder {
+class TouchDecoder
+{
 public:
     enum class State { Pressed, Moved, Stationary, Released };
-    struct Point {
+
+    struct Point
+    {
         int slot;
         int id;
         int x;
         int y;
         int pressure;
         State state;
-        bool palmCancel = false; // Released because the controller flagged the contact as a palm after it began
+        bool palmCancel =
+                false; // Released because the controller flagged the contact as a palm after it began
     };
 
     bool feed(const RawEvent &event, std::vector<Point> &points)
@@ -95,7 +105,9 @@ public:
 
 private:
     static constexpr int kSlots = 16;
-    struct Slot {
+
+    struct Slot
+    {
         bool active = false;
         bool forwarded = false;
         bool starting = false;
@@ -110,7 +122,10 @@ private:
         int tool = 0;
     };
 
-    Slot *slot() { return current >= 0 && current < kSlots ? &table[std::size_t(current)] : nullptr; }
+    Slot *slot()
+    {
+        return current >= 0 && current < kSlots ? &table[std::size_t(current)] : nullptr;
+    }
 
     void absolute(const RawEvent &event)
     {
@@ -133,11 +148,24 @@ private:
                 s->hasY = false;
             }
             break;
-        case kAbsMtPositionX: s->x = event.value; s->hasX = true; s->moved = true; break;
-        case kAbsMtPositionY: s->y = event.value; s->hasY = true; s->moved = true; break;
-        case kAbsMtPressure: s->pressure = event.value; break;
-        case kAbsMtToolType: s->tool = event.value; break;
-        default: break;
+        case kAbsMtPositionX:
+            s->x = event.value;
+            s->hasX = true;
+            s->moved = true;
+            break;
+        case kAbsMtPositionY:
+            s->y = event.value;
+            s->hasY = true;
+            s->moved = true;
+            break;
+        case kAbsMtPressure:
+            s->pressure = event.value;
+            break;
+        case kAbsMtToolType:
+            s->tool = event.value;
+            break;
+        default:
+            break;
         }
     }
 
@@ -147,7 +175,7 @@ private:
             for (int i = 0; i < kSlots; ++i) {
                 Slot &s = table[std::size_t(i)];
                 if (s.forwarded)
-                    points.push_back({i, s.id, s.x, s.y, s.pressure, State::Released});
+                    points.push_back({ i, s.id, s.x, s.y, s.pressure, State::Released });
                 s = Slot{};
             }
             dropped = false;
@@ -157,7 +185,7 @@ private:
             Slot &s = table[std::size_t(i)];
             if (s.ending) {
                 if (s.forwarded)
-                    points.push_back({i, s.id, s.x, s.y, s.pressure, State::Released});
+                    points.push_back({ i, s.id, s.x, s.y, s.pressure, State::Released });
                 s = Slot{};
                 continue;
             }
@@ -167,13 +195,14 @@ private:
                 continue;
             if (s.tool == kToolPalm) {
                 if (s.forwarded) {
-                    points.push_back({i, s.id, s.x, s.y, s.pressure, State::Released, true});
+                    points.push_back({ i, s.id, s.x, s.y, s.pressure, State::Released, true });
                     s.forwarded = false;
                 }
             } else if (s.hasX && s.hasY) {
-                const State state = !s.forwarded ? State::Pressed : (s.moved ? State::Moved : State::Stationary);
+                const State state = !s.forwarded ? State::Pressed
+                                                 : (s.moved ? State::Moved : State::Stationary);
                 s.forwarded = true;
-                points.push_back({i, s.id, s.x, s.y, s.pressure, state});
+                points.push_back({ i, s.id, s.x, s.y, s.pressure, state });
             }
             s.starting = false;
             s.moved = false;
@@ -187,14 +216,16 @@ private:
 };
 
 // Single-pointer Wacom decoder. One frame per SYN_REPORT while the pen is, or just was, in proximity.
-class PenDecoder {
+class PenDecoder
+{
 public:
-    struct Frame {
-        bool enter = false;     // BTN_TOOL_PEN rose
-        bool leave = false;     // BTN_TOOL_PEN fell
-        bool press = false;     // BTN_TOUCH rose
-        bool release = false;   // BTN_TOUCH fell
-        bool touching = false;  // contact now
+    struct Frame
+    {
+        bool enter = false; // BTN_TOOL_PEN rose
+        bool leave = false; // BTN_TOOL_PEN fell
+        bool press = false; // BTN_TOUCH rose
+        bool release = false; // BTN_TOUCH fell
+        bool touching = false; // contact now
         bool proximity = false; // in range now
         int x = 0;
         int y = 0;
@@ -208,13 +239,26 @@ public:
     {
         if (event.type == kEvAbs) {
             switch (event.code) {
-            case kAbsX: x = event.value; break;
-            case kAbsY: y = event.value; break;
-            case kAbsPressure: pressure = event.value; break;
-            case kAbsDistance: distance = event.value; break;
-            case kAbsTiltX: tiltX = event.value; break;
-            case kAbsTiltY: tiltY = event.value; break;
-            default: break;
+            case kAbsX:
+                x = event.value;
+                break;
+            case kAbsY:
+                y = event.value;
+                break;
+            case kAbsPressure:
+                pressure = event.value;
+                break;
+            case kAbsDistance:
+                distance = event.value;
+                break;
+            case kAbsTiltX:
+                tiltX = event.value;
+                break;
+            case kAbsTiltY:
+                tiltY = event.value;
+                break;
+            default:
+                break;
             }
         } else if (event.type == kEvKey) {
             if (event.code == kBtnToolPen)

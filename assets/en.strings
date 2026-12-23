@@ -204,11 +204,6 @@
 "app.name" = "Kobalt";
 "app.wordmark" = "Kobalt";
 
-/* kindle */
-"kindle.starting_kobalt" = "STARTING, PLEASE WAIT";
-"kindle.returning_to_home" = "RETURNING TO KINDLE";
-"kindle.restarting_home" = "Restarting Kindle Home. This may take a few minutes.";
-
 /* library */
 "library.title" = "Library";
 "library.about" = "About Kobalt";

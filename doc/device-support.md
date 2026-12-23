@@ -18,13 +18,4 @@ Choose the package for your firmware version. See [installation instructions](in
 
 ## Kindle
 
-The experimental Kindle package requires a jailbreak. For firmware versions and model-specific caveats, see the [Kindle compatibility guide](kindle-compatibility.md).
-
-| Family | Models |
-| --- | --- |
-| Basic | Kindle (2019, 2022 and 2024) |
-| Paperwhite | Paperwhite 2, Paperwhite 3, Paperwhite 4, Paperwhite 5 and 6 (including Signature Editions) |
-| Oasis | Oasis 2, Oasis 3 |
-| Scribe | Scribe (2022 and 2024), Scribe 3 and Scribe Colorsoft (finger touch) |
-| Colorsoft | First-generation Colorsoft, standard and Signature Edition |
-
+The Kindle Scribe (2022) on firmware 5.18.6, jailbroken, with touch and Wacom pen input. Other Kindles are not supported. See [Kobalto on the Kindle Scribe](kindle.md).

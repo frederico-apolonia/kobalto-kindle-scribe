@@ -14,26 +14,16 @@ applications=("$scratch"/*/application)
 [[ ${#applications[@]} == 1 && -d ${applications[0]} ]] || { echo 'Invalid source archive layout' >&2; exit 1; }
 app=${applications[0]}
 # Kobo does not configure the independent update or Kindle checks.
-# Earlier root projects kept those tests beside the host or directly in tests/.
+# Earlier root projects kept the update tests directly in tests/.
 if [[ -f $app/CMakePresets.json ]]; then
-    kindle=tests/integration/kindle
-    kindle_tests=$kindle
-    if grep -Fq '"${host_dir}/device_test.cpp"' "$app/cmake/targets/kindle.cmake"; then
-        kindle_tests=src/hosts/kindle
-    fi
     migration=tests/integration/update
-    if grep -Fq '"input_checks.h"' "$app/src/hosts/kindle/main.cpp"; then
-        kindle=src/hosts/kindle
-    fi
     if grep -Fq '/tests/kobo_profile_migration.mjs' "$app/src/hosts/kobo/update/CMakeLists.txt"; then
         migration=tests
     fi
-    for member in src/hosts/kindle/launcher/{Kobalt,launch}.sh \
-        src/hosts/kindle/{main.cpp,captures.cpp,captures.h} \
-        "$kindle"/input_checks.{cpp,h} "$migration/kobo_profile_migration.mjs" \
-        "$kindle_tests"/{device_test.cpp,dictionary_test.cpp,power_bridge_test.c} \
-        "$kindle_tests"/qpa/{mtk_display,pointer_delivery,refresh_queue,touch_state}_test.cpp \
-        "$kindle_tests"/launcher/{model,supervisor}-test.sh \
+    for member in src/hosts/kindle/launcher/{Kobalt,launch}.sh src/hosts/kindle/main.cpp \
+        cmake/kindle/build.sh tests/integration/kindle/input_checks.{cpp,h} \
+        tests/integration/kindle/device_test.cpp tests/integration/kindle/qpa/{input_decoder,sleep_frame}_test.cpp \
+        "$migration/kobo_profile_migration.mjs" \
         tests/fixtures/{profiles/profiles.json,trevelyans-type-tester.kepub.epub} \
         tools/launcher/{CMakeLists.txt,CMakePresets.json}; do
         [[ -s $app/$member ]] || { echo "Missing source archive member: $member" >&2; exit 1; }

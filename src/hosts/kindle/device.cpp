@@ -1,29 +1,32 @@
 #include "device.h"
-#include <QDeadlineTimer>
-#include <QFile>
-#include <QPointer>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
 #include <QtMath>
-#include <optional>
-#include <utility>
+#include <algorithm>
+#include <csignal>
+#include <unistd.h>
 
 namespace kobalt::kindle {
 namespace {
 const QString powerd = QStringLiteral("com.lab126.powerd");
+constexpr int maximumWarmth = 24;
+constexpr auto powerEvents =
+        "goingToScreenSaver,outOfScreenSaver,wakeupFromSuspend,readyToSuspend,charging,notCharging";
 
-std::optional<int> integer(const PropertyReply &reply, int minimum, int maximum)
+// Short synchronous call: powerd answers in milliseconds; a hung call is cut off after 3 s.
+bool lipc(const QString &program, const QStringList &arguments, QString *output = nullptr)
 {
-    if (!reply.ok)
-        return {};
-    bool ok = false;
-    const int value = reply.value.toInt(&ok);
-    return ok && value >= minimum && value <= maximum ? std::optional<int>(value) : std::nullopt;
-}
-
-QString text(const QMap<QString, PropertyReply> &values, const char *name)
-{
-    const auto reply = values.value(QString::fromLatin1(name));
-    return reply.ok ? QString::fromUtf8(reply.value) : QString();
+    QProcess process;
+    process.start(program, arguments);
+    if (!process.waitForFinished(3000)) {
+        process.kill();
+        process.waitForFinished(500);
+        return false;
+    }
+    if (output)
+        *output = QString::fromLatin1(process.readAllStandardOutput()).trimmed();
+    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
 class Light final : public LightControls
@@ -33,20 +36,19 @@ public:
 
     ~Light() override { finishGesture(false); }
 
-    bool initialize() override { return device->state().hasLight(); }
+    bool initialize() override { return device->hasLight(); }
 
-    bool hasWarmth() const override { return device->state().hasWarmth(); }
+    bool hasWarmth() const override { return device->hasWarmth(); }
 
-    int warmth() const override { return device->state().warmth; }
+    int warmth() const override { return device->warmth(); }
 
     int warmthMinimum() const override { return 0; }
 
-    int warmthMaximum() const override { return 24; }
+    int warmthMaximum() const override { return maximumWarmth; }
 
     int warmthStep() const override { return 1; }
 
-    // Kindle's existing schedule remains owned by powerd. Manual level
-    // changes must not replace that schedule or pretend to configure it.
+    // Kindle's existing schedule remains owned by powerd.
     bool hasAutomaticWarmth() const override { return false; }
 
     bool automaticWarmth() const override { return false; }
@@ -55,10 +57,15 @@ public:
 
     int setWarmth(int value) override { return device->setWarmth(value); }
 
-    bool saveWarmth() override { return device->warmthVerified(); }
+    bool saveWarmth() override
+    {
+        device->commitLight();
+        return true;
+    }
 
     bool beginGesture() override
     {
+        // A slider begins again on every step: keep the level from before the first one.
         if (active)
             return true;
         if (!initialize())
@@ -78,15 +85,13 @@ public:
         if (!active)
             return;
         active = false;
-        if (!save)
+        if (save)
+            device->commitLight();
+        else
             device->setBrightness(original);
     }
 
-    int brightness() const override
-    {
-        return Device::levelToPercent(device->state().brightness,
-                                      device->state().maximumBrightness);
-    }
+    int brightness() const override { return device->brightness(); }
 
     bool gesturing() const override { return active; }
 
@@ -97,305 +102,217 @@ private:
 };
 } // namespace
 
-Device::Device(Properties::Commands commands, QObject *parent)
-    : QObject(parent), properties(std::move(commands))
+Device::Device(DeviceCommands commands, QObject *parent)
+    : QObject(parent), commands(std::move(commands))
 {
-    poll.setInterval(15000);
-    connect(&poll, &QTimer::timeout, this, &Device::refresh);
-    poll.start();
-    QTimer::singleShot(0, this, &Device::refresh);
+    int value = 0;
+    if (read("flIntensity", &value))
+        brightness_.initial = brightness_.current = value;
+    if (read("flMaxIntensity", &value) && value > 0)
+        maximumBrightness = value;
+    if (read("currentAmberLevel", &value))
+        warmth_.initial = warmth_.current = value;
+    qInfo("kindle light: brightness %d/%d warmth %d", brightness_.current, maximumBrightness,
+          warmth_.current);
+    // The gauge needs a moment to follow the charger, and a loose cable can plug and unplug several times.
+    chargerSettled.setSingleShot(true);
+    chargerSettled.setInterval(1500);
+    connect(&chargerSettled, &QTimer::timeout, this, &Device::batteryChanged);
 }
 
 Device::~Device()
 {
-    stop();
-}
-
-int Device::percentToLevel(int percent, int maximum)
-{
-    return maximum > 0 ? qRound(qBound(0, percent, 100) * maximum / 100.0) : -1;
-}
-
-int Device::levelToPercent(int level, int maximum)
-{
-    return maximum > 0 && level >= 0 && level <= maximum ? qRound(level * 100.0 / maximum) : -1;
-}
-
-DeviceState Device::decode(const QMap<QString, PropertyReply> &values)
-{
-    DeviceState state;
-    state.battery.percent = integer(values.value("battLevel"), 0, 100).value_or(-1);
-    state.battery.charging = integer(values.value("isCharging"), 0, 1).value_or(0) == 1;
-    state.maximumBrightness = integer(values.value("flMaxIntensity"), 1, 255).value_or(24);
-    state.brightness =
-            integer(values.value("flIntensity"), 0, state.maximumBrightness).value_or(-1);
-    state.warmth = integer(values.value("currentAmberLevel"), 0, 24).value_or(-1);
-    state.wifi.enabled = integer(values.value("enable"), 0, 1).value_or(0) == 1;
-    const auto connection = text(values, "cmState");
-    state.wifi.connected =
-            state.wifi.enabled && (connection == "CONNECTED" || connection == "CONNECTED_LOCAL");
-    const auto quality = text(values, "signalStrength");
-    if (state.wifi.connected && quality.size() == 3 && quality.at(1) == '/' && quality.at(2) == '5'
-        && quality.at(0) >= '0' && quality.at(0) <= '5')
-        state.wifi.strength = qRound((quality.at(0).unicode() - ushort('0')) * 4.0 / 5);
-    // The stock connected-name getter accepts state 2 and reads the live list.
-    state.bluetoothConnected = integer(values.value("BTstate"), 0, 255).value_or(0) == 2
-            && !text(values, "BTconnectedDevName").isEmpty();
-    const auto power = text(values, "state");
-    state.sleeping = power == "screenSaver" || power == "suspended";
-    return state;
-}
-
-void Device::refresh()
-{
-    if (stopped || reading)
-        return;
-    reading = true;
-    sample.clear();
-    const auto revision = lightRevision;
-    const QList<Property> requested{ { powerd, "battLevel" },
-                                     { powerd, "isCharging" },
-                                     { powerd, "flMaxIntensity" },
-                                     { powerd, "flIntensity" },
-                                     { powerd, "currentAmberLevel" },
-                                     { "com.lab126.wifid", "enable" },
-                                     { "com.lab126.wifid", "cmState", false },
-                                     { "com.lab126.wifid", "signalStrength", false },
-                                     { "com.lab126.btfd", "BTstate" },
-                                     { powerd, "state", false } };
-    auto publish = [this, revision] {
-        const auto previous = state_;
-        state_ = decode(sample);
-        // Battery replies are published as they arrive. The rest of this
-        // status batch must not replace them with a failed read.
-        state_.battery = previous.battery;
-        if (lifecycle)
-            state_.sleeping = previous.sleeping;
-        if (revision != lightRevision) {
-            state_.brightness = previous.brightness;
-            state_.maximumBrightness = previous.maximumBrightness;
-            state_.warmth = previous.warmth;
-        } else {
-            brightnessConfirmed = state_.hasLight();
-            warmthConfirmed = state_.hasWarmth();
-            // A failed read must not remove the capability needed to undo an
-            // in-progress adjustment. Keep the last level, but require the
-            // next write to reach powerd even when its value matches it.
-            if (!brightnessConfirmed && previous.hasLight()) {
-                state_.brightness = previous.brightness;
-                state_.maximumBrightness = previous.maximumBrightness;
-            }
-            if (!warmthConfirmed && previous.hasWarmth())
-                state_.warmth = previous.warmth;
+    stopping = true;
+    if (events.state() != QProcess::NotRunning) {
+        // lipc-wait-event leaves a second process of its own behind; the group takes both.
+        kill(-pid_t(events.processId()), SIGTERM);
+        events.terminate();
+        if (!events.waitForFinished(1000)) {
+            events.kill();
+            events.waitForFinished(1000);
         }
-#ifndef KOBALT_KINDLE_NATIVE_TESTING
-        QFile status(QStringLiteral("/sys/class/power_supply/bd71827_bat/status"));
-        if (status.open(QIODevice::ReadOnly))
-            state_.battery.fullyCharged = status.read(64).trimmed() == "Full";
+    }
+    for (const Light *light : { &brightness_, &warmth_ }) {
+        if (light->changed && light->initial >= 0
+            && !lipc(commands.set,
+                     { QStringLiteral("-i"), powerd, QString::fromLatin1(light->name),
+                       QString::number(light->initial) }))
+            qWarning("kindle light: could not restore %s", light->name);
+    }
+}
+
+// The gauge and the chargers are listed under /sys/class/power_supply. A battery that reports a capacity gives the
+// percentage; any mains or USB supply that is online means the device is charging.
+BatteryStatus Device::battery() const
+{
+#ifdef KOBALT_KINDLE_NATIVE_TESTING
+    if (simulatedBattery)
+        return *simulatedBattery;
 #endif
-        reading = false;
-        QPointer<Device> guard(this);
-        if (!initialized_) {
-            initialized_ = true;
-            emit initializedChanged();
-            if (!guard)
-                return;
+    const QDir root(QStringLiteral("/sys/class/power_supply"));
+    BatteryStatus result;
+    bool plugged = false;
+    for (const QString &name : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const auto value = [&](const char *file) {
+            QFile data(root.filePath(name + QLatin1Char('/') + QLatin1String(file)));
+            return data.open(QIODevice::ReadOnly) ? QString::fromLatin1(data.readAll()).trimmed()
+                                                  : QString();
+        };
+        const QString type = value("type");
+        if (type == QLatin1String("Battery") && result.percent < 0) {
+            bool ok = false;
+            const int capacity = value("capacity").toInt(&ok);
+            if (!ok)
+                continue;
+            const QString status = value("status");
+            result.percent = std::clamp(capacity, 0, 100);
+            result.charging = status == QLatin1String("Charging");
+            result.fullyCharged = status == QLatin1String("Full");
+        } else if (type == QLatin1String("Mains") || type == QLatin1String("USB")) {
+            plugged = plugged || value("online") == QLatin1String("1");
         }
-        if (previous.battery.percent != state_.battery.percent
-            || previous.battery.charging != state_.battery.charging
-            || previous.battery.fullyCharged != state_.battery.fullyCharged) {
-            emit batteryChanged();
-            if (!guard)
-                return;
-        }
-        if (previous.wifi.enabled != state_.wifi.enabled
-            || previous.wifi.connected != state_.wifi.connected
-            || previous.wifi.strength != state_.wifi.strength) {
-            emit wifiChanged();
-            if (!guard)
-                return;
-        }
-        if (previous.bluetoothConnected != state_.bluetoothConnected) {
-            emit bluetoothChanged();
-            if (!guard)
-                return;
-        }
-        emit changed();
-    };
-    for (int index = 0; index < requested.size(); ++index) {
-        const auto property = requested.at(index);
-        properties.read(property,
-                        [this, property, last = index == requested.size() - 1,
-                         publish](PropertyReply reply) {
-                            if (property.name == "battLevel" || property.name == "isCharging") {
-                                const auto value =
-                                        integer(reply, 0, property.name == "battLevel" ? 100 : 1);
-                                if (value) {
-                                    const auto previous = state_.battery;
-                                    if (property.name == "battLevel")
-                                        state_.battery.percent = *value;
-                                    else
-                                        state_.battery.charging = *value == 1;
-                                    if (previous.percent != state_.battery.percent
-                                        || previous.charging != state_.battery.charging) {
-                                        QPointer<Device> guard(this);
-                                        emit batteryChanged();
-                                        if (!guard)
-                                            return;
-                                    }
-                                }
-                            }
-                            sample.insert(property.name, std::move(reply));
-                            if (!last)
-                                return;
-                            if (integer(sample.value("BTstate"), 0, 255).value_or(0) != 2) {
-                                publish();
-                                return;
-                            }
-                            properties.read({ "com.lab126.btfd", "BTconnectedDevName", false },
-                                            [this, publish](PropertyReply name) {
-                                                sample.insert("BTconnectedDevName",
-                                                              std::move(name));
-                                                publish();
-                                            });
-                        });
     }
+    if (plugged && result.percent >= 0 && !result.fullyCharged)
+        result.charging = true;
+    return result;
 }
 
-int Device::setLight(const QString &name, int value, int maximum)
+bool Device::read(const char *name, int *value) const
 {
-    if (stopped || value < 0 || value > maximum)
-        return -1;
-    const int current = name == "flIntensity" ? state_.brightness : state_.warmth;
-    bool &confirmed = name == "flIntensity" ? brightnessConfirmed : warmthConfirmed;
-    if (confirmed && value == current)
-        return current;
-    QDeadlineTimer limit(properties.timeout());
-    const Property property{ powerd, name };
-    confirmed = false;
-    ++lightRevision;
-    if (!properties.write(property, value, int(limit.remainingTime())))
-        return -1;
-    const auto actual =
-            integer(properties.readNow(property, int(limit.remainingTime())), 0, maximum);
-    if (!actual) {
-        refresh();
-        return -1;
-    }
-    confirmed = true;
-    (name == "flIntensity" ? state_.brightness : state_.warmth) = *actual;
-    emit changed();
-    return *actual;
+    QString text;
+    if (!lipc(commands.get, { powerd, QString::fromLatin1(name) }, &text))
+        return false;
+    bool ok = false;
+    const int parsed = text.toInt(&ok);
+    if (ok)
+        *value = parsed;
+    return ok;
+}
+
+bool Device::write(Light &light, int level, int maximum)
+{
+    if (light.initial < 0)
+        return false;
+    level = std::clamp(level, 0, maximum);
+    if (level == light.current)
+        return true;
+    if (!lipc(commands.set,
+              { QStringLiteral("-i"), powerd, QString::fromLatin1(light.name),
+                QString::number(level) }))
+        return false;
+    light.current = level;
+    light.changed = light.current != light.initial || light.changed;
+    return true;
+}
+
+int Device::brightness() const
+{
+    return maximumBrightness > 0 && hasLight()
+            ? qRound(brightness_.current * 100.0 / maximumBrightness)
+            : 0;
 }
 
 int Device::setBrightness(int percent)
 {
-    if (!state_.hasLight() || percent < 0 || percent > 100)
-        return -1;
-    const int level = setLight("flIntensity", percentToLevel(percent, state_.maximumBrightness),
-                               state_.maximumBrightness);
-    return levelToPercent(level, state_.maximumBrightness);
+    const int level = qRound(std::clamp(percent, 0, 100) * maximumBrightness / 100.0);
+    return write(brightness_, level, maximumBrightness) ? brightness() : -1;
 }
 
 int Device::setWarmth(int level)
 {
-    return state_.hasWarmth() ? setLight("currentAmberLevel", level, 24) : -1;
+    return write(warmth_, level, maximumWarmth) ? warmth_.current : -1;
 }
 
-void Device::stop()
+void Device::commitLight()
 {
-    stopped = true;
-    poll.stop();
-    bridgeDeadline.stop();
-    bridge.disconnect(this);
-    if (bridge.state() != QProcess::NotRunning) {
-        bridge.closeWriteChannel();
-        if (!bridge.waitForFinished(500)) {
-            bridge.kill();
-            bridge.waitForFinished(200);
-        }
+    for (Light *light : { &brightness_, &warmth_ }) {
+        light->changed = false;
+        light->initial = light->current;
     }
-    properties.stop();
 }
 
-void Device::startLifecycle(const QString &program)
+void Device::startLifecycle()
 {
-    if (lifecycle || stopped)
+    if (listening)
         return;
-    lifecycle = true;
-    bridgeDeadline.setSingleShot(true);
-    connect(&bridgeDeadline, &QTimer::timeout, this, [this] {
-        bridge.kill();
-        emit lifecycleFailed(QStringLiteral("Kindle power service did not become ready"));
+    listening = true;
+    restart.setSingleShot(true);
+    connect(&restart, &QTimer::timeout, this, &Device::startListener);
+    connect(&events, &QProcess::readyReadStandardOutput, this, &Device::readEvents);
+    connect(&events, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart && !stopping) {
+            qWarning("kindle lifecycle: cannot start lipc-wait-event");
+            restart.start(std::min(60000, 2000 << std::min(failures++, 5)));
+        }
     });
-    connect(&bridge, &QProcess::readyReadStandardOutput, this, [this] {
-        bridgeOutput += bridge.readAllStandardOutput();
-        if (bridgeOutput.size() > 4096) {
-            bridge.kill();
+    connect(&events, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
+        if (stopping)
             return;
-        }
-        while (bridgeOutput.contains('\n')) {
-            const int end = bridgeOutput.indexOf('\n');
-            const auto event = bridgeOutput.left(end);
-            bridgeOutput.remove(0, end + 1);
-            powerEvent(event);
-        }
+        qWarning("kindle lifecycle: lipc-wait-event ended (%d), restarting", code);
+        restart.start(std::min(60000, 1000 << std::min(failures++, 5)));
     });
-    connect(&bridge, &QProcess::readyReadStandardError, this, [this] {
-        qWarning().noquote() << "Kindle power bridge:" << bridge.readAllStandardError().trimmed();
-    });
-    connect(&bridge, &QProcess::started, this, [this] {
-        const auto directory = qEnvironmentVariable("KOBALT_KINDLE_RUN_DIR");
-        if (!directory.isEmpty()) {
-            QFile pid(directory + QStringLiteral("/bridge.pid"));
-            if (pid.open(QIODevice::WriteOnly))
-                pid.write(QByteArray::number(bridge.processId()) + '\n');
-        }
-    });
-    connect(&bridge, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
-        bridgeDeadline.stop();
-        const auto errors = bridge.readAllStandardError().trimmed();
-        if (!errors.isEmpty())
-            qWarning().noquote() << "Kindle power bridge:" << errors;
-        if (!stopped)
-            emit lifecycleFailed(QStringLiteral("Kindle power service stopped (exit %1, %2)")
-                                         .arg(code)
-                                         .arg(status == QProcess::CrashExit
-                                                      ? QStringLiteral("crashed")
-                                                      : QStringLiteral("normal exit")));
-    });
-    connect(&bridge, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (!stopped && error == QProcess::FailedToStart) {
-            bridgeDeadline.stop();
-            emit lifecycleFailed(QStringLiteral("Kindle power service could not start"));
-        }
-    });
-    bridgeDeadline.start(12000);
-    bridge.start(program, {});
+    startListener();
 }
 
-void Device::activity()
+void Device::startListener()
 {
-    if (!bridgeReady || state_.sleeping
-        || (lastActivity.isValid() && lastActivity.elapsed() < 30000))
-        return;
-    lastActivity.start();
-    bridge.write("a\n");
+    events.setChildProcessModifier([] { setpgid(0, 0); });
+    events.start(commands.events,
+                 { QStringLiteral("-m"), powerd, QString::fromLatin1(powerEvents) });
 }
 
-void Device::setSleeping(bool sleeping)
+bool Device::parsePowerEvent(const QByteArray &line, QByteArray *name, int *source)
 {
-    ++powerRevision;
-    const bool first = !std::exchange(powerKnown, true);
-    QPointer<Device> guard(this);
-    if (state_.sleeping != sleeping) {
-        state_.sleeping = sleeping;
-        emit sleepingChanged(sleeping);
-        if (!guard)
-            return;
+    const QList<QByteArray> parts = line.simplified().split(' ');
+    static const char *known[] = { "goingToScreenSaver", "outOfScreenSaver", "wakeupFromSuspend",
+                                   "readyToSuspend",     "charging",         "notCharging" };
+    if (parts.isEmpty() || std::none_of(std::begin(known), std::end(known), [&](const char *k) {
+            return parts[0] == k;
+        }))
+        return false;
+    bool ok = true;
+    const int value = parts.size() > 1 ? parts[1].toInt(&ok) : 0;
+    if (!ok)
+        return false;
+    *name = parts[0];
+    *source = value;
+    return true;
+}
+
+void Device::readEvents()
+{
+    failures = 0;
+    pending += events.readAllStandardOutput();
+    int newline;
+    while ((newline = pending.indexOf('\n')) >= 0) {
+        const QByteArray line = pending.left(newline);
+        pending.remove(0, newline + 1);
+        powerEvent(line);
     }
-    if (first)
-        emit initializedChanged();
+    if (pending.size() > 4096)
+        pending.clear();
+}
+
+void Device::powerEvent(const QByteArray &line)
+{
+    QByteArray name;
+    int source = 0;
+    if (!parsePowerEvent(line, &name, &source))
+        return;
+    qInfo("kindle lifecycle: %s %d", name.constData(), source);
+    // wakeupFromSuspend alone is the kernel resuming for a moment (a timer, or the charger being plugged in) and
+    // powerd suspends again; only outOfScreenSaver means someone woke the device.
+    if (name == "goingToScreenSaver" || name == "outOfScreenSaver") {
+        const bool next = name == "goingToScreenSaver";
+        if (next != sleeping_) {
+            sleeping_ = next;
+            emit sleepingChanged(next);
+        }
+    } else if (name == "wakeupFromSuspend") {
+        emit batteryChanged();
+    } else if (name == "charging" || name == "notCharging") {
+        chargerSettled.start();
+    }
 }
 
 void Device::setSleepFrame(QImage frame)
@@ -404,55 +321,19 @@ void Device::setSleepFrame(QImage frame)
     emit sleepFrameChanged();
 }
 
-void Device::powerEvent(const QByteArray &event)
+DeviceCommands deviceCommands()
 {
-    qInfo().noquote() << "Kindle power:" << event;
-    if (event == "ready") {
-        bridgeReady = true;
-        bridgeDeadline.stop();
-        const auto revision = powerRevision;
-        properties.read({ powerd, "state", false }, [this, revision](PropertyReply reply) {
-            if (revision != powerRevision)
-                return;
-            if (!reply.ok) {
-                emit lifecycleFailed(QStringLiteral("Kindle power state is unavailable"));
-                return;
-            }
-            if (reply.value == "screenSaver" || reply.value == "suspended")
-                setSleeping(true);
-            else if (reply.value == "active")
-                setSleeping(false);
-            else
-                emit lifecycleFailed(QStringLiteral("Kindle power state is unsupported"));
-        });
-        activity();
-    } else if (event == "goingToScreenSaver" || event == "readyToSuspend") {
-        setSleeping(true);
-    } else if (event == "outOfScreenSaver") {
-        setSleeping(false);
-        refresh();
-        lastActivity.invalidate();
-        activity();
-    } else if (event == "usbPlugIn") {
-        // The supervisor snapshots this before pausing volumd. Querying the
-        // paused publisher here would time out even in USB networking mode.
-        if (qEnvironmentVariable("KOBALT_KINDLE_USB_NETWORK") != QStringLiteral("1"))
-            emit usbRequested();
-    } else if (event == "userstoreIsLikelyToUnMount") {
-        emit usbRequested();
-    }
-}
-
-Properties::Commands deviceCommands()
-{
-    Properties::Commands commands;
+    DeviceCommands commands;
 #ifdef KOBALT_KINDLE_NATIVE_TESTING
-    // Native checks must never invoke host power or connectivity commands.
-    commands.get = commands.set = QStringLiteral("/nonexistent/kobalt-kindle-device");
+    // Native checks must never invoke host power commands.
+    commands.get = commands.set = commands.events =
+            QStringLiteral("/nonexistent/kobalt-kindle-device");
     if (qEnvironmentVariableIsSet("KOBALT_KINDLE_TEST_LIPC_GET"))
         commands.get = qEnvironmentVariable("KOBALT_KINDLE_TEST_LIPC_GET");
     if (qEnvironmentVariableIsSet("KOBALT_KINDLE_TEST_LIPC_SET"))
         commands.set = qEnvironmentVariable("KOBALT_KINDLE_TEST_LIPC_SET");
+    if (qEnvironmentVariableIsSet("KOBALT_KINDLE_TEST_LIPC_EVENTS"))
+        commands.events = qEnvironmentVariable("KOBALT_KINDLE_TEST_LIPC_EVENTS");
 #endif
     return commands;
 }

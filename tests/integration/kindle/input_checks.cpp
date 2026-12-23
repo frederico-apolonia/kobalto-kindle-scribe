@@ -1,8 +1,7 @@
 #include "input_checks.h"
 #include "tests/support/dictionary_fixture.h"
 #include "platform/api/reader_refresh.h"
-#include "hosts/kindle/qpa/touch_state.h"
-#include "hosts/kindle/services.h"
+#include "hosts/kindle/qpa/sleep_frame.h"
 #include "hosts/kindle/window.h"
 #include "hosts/shared/canvas.h"
 #include "hosts/shared/start_screen.h"
@@ -10,6 +9,8 @@
 #include "app/reader_window.h"
 #include "support/percentage_text.h"
 #include "support/strings.h"
+#include "model/sleep_settings.h"
+#include "storage/reader_storage.h"
 #include "app/reader/views/reading_page.h"
 #include <QAbstractButton>
 #include <QApplication>
@@ -24,7 +25,6 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
-#include <QScreen>
 #include <QSet>
 #include <QElapsedTimer>
 
@@ -214,9 +214,7 @@ bool checkLibraryInput(Window &window)
         return false;
     auto *view = start->library();
     auto *pages = view->findChild<QWidget *>("libraryPages");
-    if (start->libraryCanvas()->transform().isRotating()
-        || window.windowHandle()->property("kobalt.manualReaderRotation").toBool() || !pages
-        || pages->size().isEmpty())
+    if (start->libraryCanvas()->transform().isRotating() || !pages || pages->size().isEmpty())
         return false;
     int opened = 0;
     QScopedValueRollback<std::function<void(const QString &)>> restore(view->openBook);
@@ -298,13 +296,11 @@ bool checkLibrarySleep(Window &window, const QString &book)
 
     emit start->markUnreadRequested(book);
     window.simulatePowerEvent("goingToScreenSaver");
-    // The migration fixture uses Cover alone. A fresh profile still draws
-    // the Bookmark tile on plain paper after the last cover is gone.
-    const auto unread = overlay->pixmap().toImage();
-    const bool omittedCover = overlay->isVisible()
-            && (qEnvironmentVariableIsSet("KOBALT_KINDLE_MIGRATION_CHECK")
-                        ? unread.isNull()
-                        : !unread.isNull() && unread != withBook);
+    // The migration fixture uses Cover alone, which leaves the panel as it is once the last cover is gone. A fresh
+    // profile still draws the Bookmark tile on plain paper.
+    const bool omittedCover = qEnvironmentVariableIsSet("KOBALT_KINDLE_MIGRATION_CHECK")
+            ? !overlay->isVisible()
+            : overlay->isVisible() && overlay->pixmap().toImage() != withBook;
     window.simulatePowerEvent("outOfScreenSaver");
     if (!omittedCover) {
         qCritical() << "Library sleep showed a cover after the last book was marked unread";
@@ -412,128 +408,6 @@ bool requestLibraryExit(Window &window)
     return true;
 }
 
-bool openReaderSettings(ReaderWindow &reader)
-{
-    auto *page = dynamic_cast<ReadingPage *>(reader.refreshPage());
-    if (!page || !page->tapped)
-        return false;
-    page->tapped(page->rect().center());
-    auto *settings = reader.findChild<QAbstractButton *>("readingMenuSettings");
-    if (!settings || !settings->isVisible() || !settings->isEnabled())
-        return false;
-    settings->click();
-    return true;
-}
-
-// Check the shared Controls entry before rotating and reopening the book.
-static bool checkButtonControls(ReaderWindow &reader)
-{
-    const auto buttons = qgetenv("KOBALT_KINDLE_TEST_BUTTONS");
-    const bool detected = !buttons.isEmpty();
-    const bool oasis = ::kindle::oasisProfile(qgetenv("KOBALT_KINDLE_DISPLAY_PROFILE"));
-    qApp->setProperty("kobalt.pageButtons", oasis && detected);
-    auto click = [&](const char *name) {
-        for (auto *button : reader.findChildren<QAbstractButton *>(name)) {
-            if (button->isVisible() && button->isEnabled()) {
-                button->click();
-                return true;
-            }
-        }
-        qCritical() << "Unavailable Kindle control" << name;
-        return false;
-    };
-    if (!openReaderSettings(reader) || !click("settingsControls"))
-        return false;
-    auto *entry = reader.findChild<QAbstractButton *>("settingsButtonControls");
-    if (!entry || entry->isVisible() != detected)
-        return false;
-    if (detected) {
-        if (!click("settingsButtonControls"))
-            return false;
-        const auto label = [&](const char *name) {
-            auto *value = reader.findChild<QLabel *>(name);
-            return value ? value->text() : QString{};
-        };
-        if (label("buttonPreview_page_upper") != strings::get("buttons.next")
-            || label("buttonPreview_page_lower") != strings::get("buttons.previous"))
-            return false;
-        if (buttons == "swap") {
-            if (!click("buttonDiagram_page_upper") || !click("buttonChoose_previous")
-                || !click("buttonDiagram_page_lower") || !click("buttonChoose_next")
-                || !click("settingsButtonControlsDone"))
-                return false;
-        } else if (!click("settingsButtonControlsCancel")) {
-            return false;
-        }
-    } else if (pageButtonDirection(Qt::Key_F23) || pageButtonDirection(Qt::Key_F24)) {
-        return false;
-    }
-    return click("settingsClose") && waitFor([&] {
-               return !reader.automation().closeGuardActive() && reader.readyForPresentation();
-           });
-}
-
-// Exercise the Layout buttons through the same pointer mapping as the device.
-bool checkReaderRotation(Window &window, ReaderRefreshPage &page)
-{
-    auto *reader = window.readerWindow();
-    auto *canvas = window.readerCanvas();
-    if (!canvas || canvas->content != reader) {
-        qCritical() << "Missing Kindle reader canvas";
-        return false;
-    }
-    if (!checkButtonControls(*reader)) {
-        qCritical() << "Kindle hardware button settings failed";
-        return false;
-    }
-    auto tap = [&](QWidget *target, QPoint point) {
-        Pointer pointer(window, *canvas, *target, point);
-        pointer.send(QEvent::MouseButtonPress, 1000);
-        pointer.send(QEvent::MouseButtonRelease, 1050);
-    };
-    const QSize portrait = reader->size();
-    const auto upright = canvas->transform();
-    tap(&page, page.rect().center());
-    auto *layout = reader->findChild<QPushButton *>("navigationLayout");
-    if (!layout || !layout->isVisible()) {
-        qCritical() << "Reader tap did not open Layout navigation" << layout << page.size();
-        return false;
-    }
-    tap(layout, layout->rect().center());
-    for (auto orientation : { Qt::InvertedLandscapeOrientation, Qt::InvertedPortraitOrientation,
-                              Qt::PortraitOrientation, Qt::LandscapeOrientation }) {
-        auto *choice =
-                reader->findChild<QPushButton *>(QString("orientation%1").arg(int(orientation)));
-        if (!choice || !choice->isVisible()) {
-            qCritical() << "Layout did not show orientation" << orientation << choice;
-            return false;
-        }
-        tap(choice, choice->rect().center());
-        const int angle = window.screen()->angleBetween(Qt::PortraitOrientation, orientation);
-        const QSize expected = angle % 180 ? portrait.transposed() : portrait;
-        if (!choice->isChecked() || !waitFor([&] { return reader->readyForPresentation(); })
-            || reader->size() != expected
-            || canvas->transform() != QTransform(upright).rotate(angle)) {
-            qCritical() << "Kindle Layout failed to apply" << orientation << reader->size()
-                        << canvas->transform();
-            return false;
-        }
-    }
-    // Dismiss Layout on exposed paper to save the last choice.
-    for (int y = 16; y < page.height(); y += 16) {
-        const QPoint paper(page.width() / 2, y);
-        if (reader->childAt(page.mapTo(reader, paper)) != &page)
-            continue;
-        tap(&page, paper);
-        if (waitFor([&] { return !layout->isVisible(); }))
-            return true;
-        qCritical() << "Tap on exposed paper did not dismiss Layout" << paper;
-        return false;
-    }
-    qCritical() << "Layout left no exposed paper";
-    return false;
-}
-
 bool checkReaderInput(Window &window)
 {
     auto *reader = window.readerWindow();
@@ -549,11 +423,6 @@ bool checkReaderInput(Window &window)
         return false;
     }
     const auto sleep = reader->powerScreenSnapshot();
-    if (sleep.orientation != Qt::LandscapeOrientation
-        || sleep.image.width() <= sleep.image.height()) {
-        qCritical() << "Reopened book lost its landscape sleep orientation";
-        return false;
-    }
     bool comparedProgress = false;
     for (int slot = 0; slot < headerfooter::slotCount; ++slot) {
         if (page.chrome.slotFields[slot] != headerfooter::Field::BookPercent)
@@ -670,6 +539,7 @@ bool checkReaderInput(Window &window)
         return false;
     };
     page.swiped = [&](int) { ++swiped; };
+    const QSize viewport = reader->size();
     Pointer pointer(window, *canvas, page, page.rect().center());
     pointer.send(QEvent::MouseButtonPress, 1000);
     window.simulatePowerEvent("goingToScreenSaver");
@@ -683,39 +553,9 @@ bool checkReaderInput(Window &window)
     pointer.send(QEvent::MouseButtonRelease, 2050);
     window.simulatePowerEvent("outOfScreenSaver");
     if (!waitFor([&] { return window.readerWindow()->readyForPresentation(); })
-        || !window.readerWindow()->isVisible() || window.readerWindow()->size() != QSize(1648, 1236)
+        || !window.readerWindow()->isVisible() || window.readerWindow()->size() != viewport
         || sleepView->isVisible() || tapped || held || swiped) {
         qCritical() << "Reader wake did not restore its viewport or canceled input";
-        return false;
-    }
-    // Oasis sends page keys to the focused window. Let Qt deliver the wake's
-    // pending activation before choosing the target, as it would on the device.
-    const auto pageNumber = [&] {
-        return window.readerWindow()->automation().inspect().value("page").toInt();
-    };
-    const int wakePage = pageNumber();
-    const auto turn = [&](Qt::Key key, int expectedPage) {
-        QApplication::processEvents();
-        auto *target = QApplication::focusWindow();
-        if (!target)
-            return false;
-        if (qApp->property("kobalt.pageButtons").toBool()) {
-            const bool opposite = qgetenv("KOBALT_KINDLE_OASIS_GRIP") == "D";
-            const bool swapped = qgetenv("KOBALT_KINDLE_TEST_BUTTONS") == "swap";
-            const bool upper = (key == Qt::Key_PageDown) != swapped;
-            const bool reading = target->property("kobalt.manualReaderRotation").toBool();
-            key = ::kindle::oasisPageKey(upper != opposite ? 104 : 109, opposite, reading);
-            if (key != Qt::Key_F23 && key != Qt::Key_F24)
-                return false;
-        }
-        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
-        QApplication::sendEvent(target, &press);
-        QApplication::sendEvent(target, &release);
-        return waitFor([&] { return pageNumber() == expectedPage; });
-    };
-    if (!turn(Qt::Key_PageDown, wakePage + 1)) {
-        qCritical() << "Page key did not advance the reader after wake";
         return false;
     }
     for (const auto type : { QEvent::MouseButtonPress, QEvent::MouseButtonDblClick }) {
@@ -736,11 +576,55 @@ bool checkReaderInput(Window &window)
         qCritical() << "Reader source-duration checks failed" << tapped << held << swiped;
         return false;
     }
-    // The intervening gestures also separate the two physical presses.
-    if (!turn(Qt::Key_PageUp, wakePage)) {
-        qCritical() << "Page key did not return to the original page after wake";
+    return true;
+}
+
+// "Page as it is" still runs the reader's sleep and wake, and only the sleep picture skips the panel. A cover sleep
+// screen redraws for the charger while the device sleeps.
+bool checkReaderSleep(Window &window, const QString &config)
+{
+    auto *reader = window.readerWindow();
+    auto *surface = window.windowHandle();
+    auto *sleepView = window.findChild<QWidget *>("kindleSleepView");
+    if (!reader || !surface || !sleepView)
+        return false;
+    const auto path = storage::Paths{ config }.preferences();
+    const auto saved = storage::readPreferences(path).object;
+    auto stock = saved;
+    sleep::setDesign(stock, sleep::Design::Stock);
+    if (!storage::writePreferences(path, stock))
+        return false;
+    window.simulatePowerEvent("goingToScreenSaver");
+    const bool froze = !::kindle::displayFlushAllowed(*surface) && !sleepView->isVisible()
+            && reader->isVisible() && surface->property("kobalt.inputBlocked").toBool();
+    window.simulatePowerEvent("outOfScreenSaver");
+    if (!froze || !::kindle::displayFlushAllowed(*surface)
+        || surface->property("kobalt.inputBlocked").toBool() || !reader->isVisible()
+        || !waitFor([&] { return reader->readyForPresentation(); })) {
+        qCritical() << "Page as it is did not freeze the panel and wake the reader";
         return false;
     }
-    return true;
+    if (!storage::writePreferences(path, saved))
+        return false;
+    window.simulatePowerEvent("goingToScreenSaver");
+    const auto painted = [&] {
+        return surface->property("kobalt.sleepPainted").toULongLong()
+                == surface->property("kobalt.sleepRequested").toULongLong();
+    };
+    const auto first = surface->property("kobalt.sleepRequested").toULongLong();
+    const bool shown = sleepView->isVisible() && painted();
+    window.simulateBattery(57, true);
+    // The migration fixture uses Cover alone, which has no battery tile to redraw.
+    const bool tile = !qEnvironmentVariableIsSet("KOBALT_KINDLE_MIGRATION_CHECK");
+    const bool redrawn = !tile || waitFor([&] {
+        return surface->property("kobalt.sleepRequested").toULongLong() > first && painted();
+    });
+    window.simulatePowerEvent("outOfScreenSaver");
+    window.simulateBattery(43, false);
+    if (!shown || !redrawn || sleepView->isVisible()) {
+        qCritical() << "Cover sleep screen did not show and follow the charger" << shown << redrawn;
+        return false;
+    }
+    return waitFor([&] { return reader->readyForPresentation(); });
 }
 } // namespace kobalt::kindle

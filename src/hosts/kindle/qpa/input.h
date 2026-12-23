@@ -18,14 +18,15 @@
 #include <memory>
 #include <vector>
 
-#include "kindleinput_core.h"
+#include "input_decoder.h"
 
 QT_BEGIN_NAMESPACE
 class QPointingDevice;
 class QSocketNotifier;
 QT_END_NAMESPACE
 
-class KindleInput final : public QObject {
+class KindleInput final : public QObject
+{
 public:
     // `panel` is the framebuffer size in native (upright) orientation. `orientationChanged` is called, debounced,
     // when the accelerometer settles on a supported portrait orientation.
@@ -37,15 +38,23 @@ public:
     // Cancel every touch contact and the pen state (rotation, suspend): Qt sees a touch cancel and a pen release,
     // never a stuck press.
     void releaseAll();
+
     // Which way the picture must be flipped for the device's pose depends on how the framebuffer is turned: the
     // scanout turns with it (see KindleIntegration::initialize). `flip` is true at rotation 1, where the picture is
     // upright for the device upside down; at rotation 3 it is upright for the device upright.
     void setBaseFlip(bool flip) { baseFlip = flip; }
+
     // The orientation to start in, from the accelerometer's present pose. KOBALT_KINDLE_ACCEL (U/D/L/R, as lipc's
     // winmgr reports them) overrides it for tests.
     Qt::ScreenOrientation startingOrientation();
 
+protected:
+    // The application blocks touch and pen while the device sleeps: it sets "kobalt.inputBlocked" on its window.
+    // A contact that is down when the block starts or ends is cancelled and ignored until it lifts.
+    bool eventFilter(QObject *object, QEvent *event) override;
+
 private:
+    bool blocked = false;
     kindleinput::Orientation currentPose() const;
     bool baseFlip = false;
     enum class Role { Touch, Pen, Orientation };

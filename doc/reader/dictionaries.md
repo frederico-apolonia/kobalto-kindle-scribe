@@ -14,7 +14,7 @@
 - Kobalt reads StarDict 2.4.2 and 3.0.0 with HTML definitions (`sametypesequence=h`) and 32-bit offsets. You can omit `idxoffsetbits` or set it to `32`. The `lang` field is optional. If both definition files exist, Kobalt uses `.dict.dz`.
 - On Kobo and Kindle, Kobalt checks subfolders and writes indexes beside the dictionary files. It rebuilds the indexes when a file size or modification time changes. Invalid dictionaries stay out of the selector.
   - On Kobo, use `.adds/kobalt/dictionaries/`. Kobalt checks the files the first time it opens or preloads a book after startup or USB storage access. After a USB transfer, disconnect and open a book. If you change files without USB, restart Nickel.
-  - On Kindle, use `kobalt/data/dictionaries/`. Kobalt checks the files when you open a book. You can select a StarDict dictionary alongside [Kindle dictionaries](../kindle-install.md#use-and-exit) and catalogue downloads.
+  - On Kindle, use `kobalt/state/dictionaries/`. Kobalt checks the files when you open a book. You can select a StarDict dictionary alongside catalogue downloads.
 
 ## Downloaded dictionaries
 
@@ -25,7 +25,7 @@
   - Custom choices keep Nickel's custom label and are saved by file path, so installing or removing the standard dictionary does not change the selected custom dictionary.
   - Lookup uses the installed entry shown in the selector even when Nickel lists an uninstalled standard dictionary with the same language suffix. The Kobo reader does not start the download manager.
 
-- Kindle uses the current connection for catalogue downloads, including USB networking. If the download cannot connect or loses its connection while Wi-Fi is offline, choose **Turn on Wi-Fi and download** to retry. If you dismiss the Wi-Fi prompt, a late reply cannot start the download or close a new prompt. Kobalt leaves airplane mode on. If Kobalt turns on Wi-Fi, it leaves it on after the download or cancellation.
+- Kindle uses the current connection for catalogue downloads.
 
 - Installed dictionaries work offline.
 

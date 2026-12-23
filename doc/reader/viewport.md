@@ -1,7 +1,5 @@
 # Viewport and rotation
 
-On Kindle, open Layout in a book to choose portrait, landscape or either upside-down orientation. Kobalt remembers the choice across books. On an Oasis, changing grip still turns the Library. The book keeps the orientation selected in Layout.
-
 On devices with automatic rotation, Layout has a lock button to the left of Portrait, Landscape and Both.
 
 - Portrait and Landscape follow both directions of the chosen orientation.
@@ -13,7 +11,7 @@ If a book opens sideways from Nickel’s library, compare the first `reader-orie
 
 ## Viewport transitions
 
-- On Kobo, Kindle and the desktop preview, Kobalt starts laying out the page as soon as it accepts a turn between portrait and landscape. The screen stays as it was until the new page is ready. The page and its marks then appear together in the new orientation.
+- On Kobo and the desktop preview, Kobalt starts laying out the page as soon as it accepts a turn between portrait and landscape. The screen stays as it was until the new page is ready. The page and its marks then appear together in the new orientation.
   - If layout takes longer than one second, the screen turns and shows grey lines until the page is ready.
 - Desktop preset changes and window resizing show grey lines immediately. Text reflows after the viewport has been stable for 100 ms.
 - Page gestures and page buttons are ignored until the replacement is ready so they cannot use the old page coordinates.

@@ -80,7 +80,7 @@ On Kobo and Tolino, System starts with System Integration. You can choose your d
   - Choices apply when Settings closes and persist across books. They resolve generic font families and books without embedded fonts. Named publisher fonts and embedded fonts keep precedence, and a reading font selected in Text keeps its override for non-code text.
 - Dictionaries: browse, install and remove downloaded dictionaries. This tab is available on Kindle and in the desktop app's Fill window mode.
 - Styling: Words and Letters, Paragraphs, Page Breaks, Book Beautifier and Book Content group the book-formatting choices.
-- Sync: account, book matching and sync mode. On Kobo and Kindle, [Automatic sync](sync.md#automatic-and-manual-sync) includes sleep and wake and the Wi-Fi choice for sync while reading.
+- Sync: account, book matching and sync mode. On Kobo, [Automatic sync](sync.md#automatic-and-manual-sync) includes sleep and wake and the Wi-Fi choice for sync while reading. Kindle has sleep and wake.
 - System: Each row has an icon beside its title. Unsupported options remain visible and explain why they are disabled.
   - System Integration comes first on supported devices, followed by Feature Visibility, User Interface, Sleep and Power, Dictionary and Developer. Rendering engine is the first row in Developer.
   - Sleep and Power contains the sleep and power-off design, the session timeout, Hide this book while asleep and Power Savings.

@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-for script in tools/ci/*.sh platforms/prepare-dependencies.sh cmake/prepare-dependencies.sh cmake/kobo/*.sh cmake/kindle/*.sh cmake/sdk-image.sh cmake/build-container.sh; do bash -n "$script"; done
+for script in tools/ci/*.sh platforms/prepare-dependencies.sh cmake/prepare-dependencies.sh cmake/kobo/*.sh cmake/kindle/*.sh cmake/kindle/sdk/*.sh src/hosts/kindle/launcher/*.sh cmake/sdk-image.sh cmake/build-container.sh; do bash -n "$script"; done
 mkdir -p build
 scratch=$(mktemp -d "$root/build/release-check.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
@@ -70,55 +70,6 @@ for target in qt5 qt6; do
         [[ $(cat "$scratch/ci/build/kobo-$target/cpus") == 2 ]]
     done
 done
-for target in kindle; do
-    mkdir -p "$scratch/ci/cmake/$target"
-    name=Kobalt-kindle-universal.zip
-    cat > "$scratch/ci/cmake/$target/build.sh" <<'SH'
-set -eu
-mkdir -p "build/$target"
-(cd "build/$target" && printf '%s' "$target" > "$name" && shasum -a 256 "$name" > "$name.sha256")
-SH
-    target="$target" name="$name" KOBALT_RELEASE_VERSION=v1.0-beta.6 PATH="$scratch/ci-bin:$PATH" \
-        bash "$scratch/ci/tools/ci/build.sh" "$target"
-    [[ $(cat "$scratch/ci/build/release/$name") == "$target" ]]
-    jq -e --arg target "$target" '.target == $target and .buildNumber == 42001 and (.sha256 | length == 64)' \
-        "$scratch/ci/build/release/build-$target.json" >/dev/null
-done
-(cd "$scratch/ci/build/release" && shasum -a 256 -c Kobalt-kindle-universal.zip.sha256)
-# The ABI jobs transfer the install tree and compiled build identity. Exercise
-# both sides through the public wrapper, including a stale runtime rejection.
-(
-    cd "$scratch/ci"
-    export PATH="$scratch/ci-bin:$PATH" KOBALT_RELEASE_VERSION=v1.0-beta.6
-    cat > cmake/kindle/build-runtime.sh <<'SH'
-set -eu
-runtime=${KOBALT_KINDLE_TARGET:-$1}
-mkdir -p "build/$runtime/package/bin"
-printf 'kobaltCommit = "%s"\nkobaltBuildNumber = "%s"\n' "$(git rev-parse --short HEAD)" "${FIXTURE_NUMBER:-42001}" > "build/$runtime/build_info.h"
-touch "build/$runtime/package/bin/test"
-chmod +x "build/$runtime/package/bin/test"
-SH
-    cat > cmake/kindle/archive.cmake <<'CMAKE'
-if(NOT EXISTS "${BUILD}/package/bin/test" OR NOT EXISTS "${BUILD}-softfp/package/bin/test")
-    message(FATAL_ERROR "Missing Kindle ABI")
-endif()
-set(file Kobalt-kindle-universal.zip)
-file(WRITE "${BUILD}/${file}" "assembled")
-file(SHA256 "${BUILD}/${file}" hash)
-file(WRITE "${BUILD}/${file}.sha256" "${hash}  ${file}\n")
-CMAKE
-    for abi in kindle kindle-softfp; do
-        bash tools/ci/build.sh "$abi" --runtime
-        mv "build/$abi" "build/original-$abi"
-    done
-    for device in kindle; do
-        bash tools/ci/build.sh "$device" --assemble
-        [[ $(cat "build/release/Kobalt-$device-universal.zip") == assembled ]]
-    done
-    [[ -x build/kindle-softfp/package/bin/test ]]
-    FIXTURE_NUMBER=42000 bash tools/ci/build.sh kindle-softfp --runtime
-    if bash tools/ci/build.sh kindle --assemble; then echo 'Accepted a stale ABI' >&2; exit 1; fi
-)
 env -u JOBS -u KOBALT_DOCKER_CPUS GITHUB_REF=refs/heads/develop KOBALT_RELEASE_VERSION=v1.0-beta.6 PATH="$scratch/ci-bin:$PATH" \
     bash "$scratch/ci/tools/ci/build.sh" qt6
 [[ $(cat "$scratch/ci/build/kobo-qt6/jobs") == "$(getconf _NPROCESSORS_ONLN)" ]]
@@ -448,8 +399,7 @@ else
 fi
 SH
 chmod +x "$scratch/bin/gh"
-for name in Kobalt-qt5.zip Kobalt-qt6.zip Kobalt-kindle-universal.zip Kobalt-kindle-universal.zip.sha256 Kobalt-sources.tar.gz \
-    build-kindle.json build-qt5.json build-qt6.json; do
+for name in Kobalt-qt5.zip Kobalt-qt6.zip Kobalt-sources.tar.gz build-qt5.json build-qt6.json; do
     printf 'fixture\n' > "$scratch/draft/build/release/$name"
 done
 for version in v1.0-beta.4 v1.2.3; do
@@ -463,12 +413,9 @@ for version in v1.0-beta.4 v1.2.3; do
 release
 upload
 $version
-build/release/Kobalt-kindle-universal.zip#Kobalt for Kindle
-build/release/Kobalt-kindle-universal.zip.sha256#Kindle package checksum
 build/release/Kobalt-qt5.zip#Kobalt for Kobo OS 4
 build/release/Kobalt-qt6.zip#Kobalt for Kobo OS 6
 build/release/Kobalt-sources.tar.gz#Source code and dependencies
-build/release/build-kindle.json#Kindle build metadata
 build/release/build-qt5.json#Kobo OS 4 build metadata
 build/release/build-qt6.json#Kobo OS 6 build metadata
 build/release/SHA256SUMS#SHA-256 checksums

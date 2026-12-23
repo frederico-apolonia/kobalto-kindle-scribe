@@ -122,11 +122,6 @@ set(host)
     endif()
 endfunction()
 
-if(KOBALT_KINDLE)
-    kobalt_source(libmobi PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/libmobi-ordt-labels.patch")
-    kobalt_library(libmobi AUTOTOOLS ARCHIVE libmobi.a OPTIONS --disable-encryption --disable-xmlwriter --without-zlib MAKE_OPTIONS SUBDIRS=src)
-endif()
-
 kobalt_source(freetype PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/freetype-woff2-size.patch")
 foreach(name brotli libwebp harfbuzz fribidi utf8proc libjpeg-turbo xxhash libunibreak md4c koreader-base)
     kobalt_source(${name})

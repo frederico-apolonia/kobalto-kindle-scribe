@@ -106,7 +106,7 @@ New books start with the text style of the last book read.
 
 - The reading picker also shows a saved international typeface under Supplemental Fonts (International) while it is selected for the book or set as the default.
 
-- On Kindle, see [Use and exit](../kindle-install.md#use-and-exit) for the folders Kobalt scans for custom fonts.
+- On Kindle, Kobalt scans `kobalt/fonts/` and `fonts/` at the top level of the USB drive.
 - Turn on Show sideloaded fonts first in System > Nitpicks to move Sideloaded Fonts ahead of Recommended Fonts in every picker.
 
 - Recommended Fonts includes Amaron.
@@ -273,7 +273,7 @@ New books start with the text style of the last book read.
   - Font samples use their explicit preview weight. Search excerpts in the book’s font keep their weight.
 
 - Text controls save the font, size, weight, optical size, line spacing, alignment and hyphenation per book.
-  - Layout controls save margins, header and footer choices, and the reading orientation on Kobo and Kindle globally. These choices apply to existing and new books and persist across launches. An existing global choice takes precedence over an old book-specific choice.
+  - Layout controls save margins, header and footer choices, and the reading orientation on Kobo globally. Kindle saves the margins and header and footer choices the same way. These choices apply to existing and new books and persist across launches. An existing global choice takes precedence over an old book-specific choice.
   - Before migration, the last text-style snapshot supplies the current margins. If no global header/footer or orientation choice exists, the first opened book supplies its old choice. Margins are stored in 300 ppi units and converted to the current screen density.
   - The advanced text options in Settings remain global.
 

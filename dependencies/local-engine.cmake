@@ -46,12 +46,6 @@ function(kobalt_local_engine)
         -DAUTO=OFF -DFREETYPE=ON -DHARFBUZZ=ON -DLIBPNG=ON -DLIBJPEG=ON -DLIBWEBP=ON -DGIF=ON -DLUNASVG=ON
         -DZLIB=ON -DUTF8PROC=ON -DFRIBIDI=ON -DLIBUNIBREAK=ON
         -DMATHML=ON -DMD4C=ON)
-    if(KOBALT_KINDLE AND CMAKE_CROSSCOMPILING)
-        # The standalone device SDK keeps zlib in its runtime prefix outside the sysroot.
-        list(APPEND options
-            "-DCMAKE_C_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}"
-            "-DCMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}")
-    endif()
     if(CMAKE_TOOLCHAIN_FILE)
         list(APPEND options "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
     endif()
