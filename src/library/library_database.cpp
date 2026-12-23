@@ -250,8 +250,9 @@ bool Index::loadDatabase(const QString &directory)
                 if (!storage::updatePreferences(directory + "/reader-settings.json", before,
                                                 preferences.object))
                     return false;
-                record = dismissalRecord(loaded.settings);
             }
+            // Also on a retry, when an interrupted import already wrote the view options.
+            record = dismissalRecord(loaded.settings);
             if (!saveRows(db, loaded)
                 || !query.prepare("INSERT INTO profile_state(name,format,payload) "
                                   "VALUES('library',1,CAST(? AS TEXT))"))
