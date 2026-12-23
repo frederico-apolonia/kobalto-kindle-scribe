@@ -150,13 +150,13 @@ public:
         if (!kindle::displayFlushAllowed(*window))
             return;
         // The application marks the window when it wants a clean redraw. A sleep frame is always one.
-        if (window->property("kobalt.fullRefresh").toBool()
-            || window->property("kobalt.displaySleeping").toBool()) {
+        const bool sleeping = window->property("kobalt.displaySleeping").toBool();
+        if (window->property("kobalt.fullRefresh").toBool() || sleeping) {
             window->setProperty("kobalt.fullRefresh", false);
             framebuffer.requestFullRefresh();
         }
         const auto sleepFrame = window->property("kobalt.sleepRequested").toULongLong();
-        framebuffer.present(image, region, window->geometry().topLeft(), offset);
+        framebuffer.present(image, region, window->geometry().topLeft(), offset, sleeping);
         // present() waited for the panel, so the sleep picture is on it before the device suspends.
         kindle::sleepFramePresented(*window, sleepFrame);
     }

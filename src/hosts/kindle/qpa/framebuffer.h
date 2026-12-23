@@ -25,8 +25,11 @@ public:
     // The turn (FBInk's 0 to 3) the framebuffer had when Kobalt started: the Amazon UI follows the device with it.
     int hardwareRotation() const { return int(state.current_rota); }
 
+    // Submits the damage and returns without waiting for the panel, so a flashing page turn does
+    // not hold up input. `waitForPanel` blocks until the picture is on it, for one the device
+    // suspends behind.
     void present(const QImage &image, const QRegion &region, const QPoint &windowPosition,
-                 const QPoint &sourceOffset);
+                 const QPoint &sourceOffset, bool waitForPanel);
 
     // Logical screen turned 180 degrees from the panel (inverted portrait): flushes write mirrored.
     void setRotated(bool value) { rotated = value; }

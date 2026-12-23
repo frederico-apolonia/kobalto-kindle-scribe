@@ -110,7 +110,8 @@ void KindleFramebuffer::writeDump() const
 }
 
 void KindleFramebuffer::present(const QImage &source, const QRegion &damage,
-                                const QPoint &windowPosition, const QPoint &sourceOffset)
+                                const QPoint &windowPosition, const QPoint &sourceOffset,
+                                bool waitForPanel)
 {
     const QRect screenRect(QPoint(), size());
     // Screen-space rectangle backed by valid pixels: nothing outside it is ever read from `source`.
@@ -183,10 +184,10 @@ void KindleFramebuffer::present(const QImage &source, const QRegion &damage,
             != 0)
             qFatal("kindle: fbink_refresh failed");
         submitMs = milliseconds(timer);
-        if (fullRefreshPending) {
+        if (waitForPanel) {
             timer.restart();
             if (fbink_wait_for_complete(descriptor, LAST_MARKER) != 0)
-                qWarning("kindle: full-refresh wait failed");
+                qWarning("kindle: refresh wait failed");
             waitMs = milliseconds(timer);
         }
     }
