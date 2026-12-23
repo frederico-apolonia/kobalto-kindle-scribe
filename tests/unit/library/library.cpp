@@ -1132,6 +1132,94 @@ int main(int argc, char **argv)
                         && saved.books.value("unrelated").title == "New title",
                 "Retry lost an incremental Library edit or rewrote an unrelated book");
     }
+    // Removals from Recent accumulate far past the size cap of the settings file.
+    {
+        const auto directory = root.filePath("many-dismissed");
+        const auto preferences = directory + "/reader-settings.json";
+        const auto keyFor = [](int i) {
+            return QStringLiteral("/mnt/us/documents/A rather long author name/"
+                                  "A rather long book title, volume %1.epub")
+                    .arg(i);
+        };
+        constexpr int count = 400;
+        Index seed;
+        require(seed.loadDatabase(directory), "Could not open the removals fixture");
+        for (int i = 0; i < count; ++i)
+            seed.books.insert(keyFor(i), book(keyFor(i), "Book", "", 1));
+        require(seed.saveDatabase(directory), "Could not seed the removals fixture");
+        {
+            Store shelf(directory, std::make_shared<LocalSource>());
+            for (int i = 0; i < count; ++i) {
+                shelf.setOpened(keyFor(i));
+                shelf.removeFromRecent(keyFor(i));
+            }
+            shelf.save();
+            shelf.setProgress(keyFor(0), 38, false);
+            shelf.save();
+        }
+        Index saved;
+        require(saved.loadDatabase(directory) && saved.books.value(keyFor(0)).percent == 38,
+                "Removals from Recent stopped the Library saving progress");
+        require(saved.settings.dismissedRecent.size() == count, "Removals from Recent were lost");
+
+        // Older profiles hold the list in the settings file. Opening the Library moves it.
+        const auto legacy = keyFor(count);
+        auto object = kobalt::storage::readJson(preferences);
+        auto options = object.value("library").toObject();
+        options["dismissed_recent"] = QJsonArray{ legacy };
+        options["dismissed_native_openings"] = QJsonObject{ { legacy, "1234" } };
+        object["library"] = options;
+        require(kobalt::storage::writePreferences(preferences, object),
+                "Could not write an older removals list");
+        require(saved.loadDatabase(directory) && saved.settings.dismissedRecent.size() == count + 1
+                        && saved.settings.dismissedRecent.value(legacy) == 1234,
+                "An older removals list was not merged");
+        options = kobalt::storage::readJson(preferences).value("library").toObject();
+        require(!options.contains("dismissed_recent")
+                        && !options.contains("dismissed_native_openings")
+                        && saved.loadDatabase(directory)
+                        && saved.settings.dismissedRecent.value(legacy) == 1234,
+                "An older removals list was not moved out of the settings file");
+
+        // A list that cannot be saved must not hold back progress.
+        require(kobalt::storage::profileTransaction(
+                        directory,
+                        [](QSqlDatabase &db) {
+                            return QSqlQuery(db).exec(
+                                    "CREATE TEMP TRIGGER reject_removals BEFORE UPDATE ON "
+                                    "profile_state WHEN NEW.name='library' "
+                                    "BEGIN SELECT RAISE(ABORT,'removals'); END");
+                        }),
+                "Could not install the removals write failure");
+        CatalogueChanges changes;
+        changes.books.insert(keyFor(1), saved.books.value(keyFor(1)));
+        changes.books[keyFor(1)].percent = 55;
+        changes.settingsChanged = true;
+        changes.settings = saved.settings;
+        require(!changes.saveDatabase(directory) && saved.loadDatabase(directory)
+                        && saved.books.value(keyFor(1)).percent == 55,
+                "A failed removals write held back reading progress");
+        require(kobalt::storage::profileTransaction(directory,
+                                                    [](QSqlDatabase &db) {
+                                                        return QSqlQuery(db).exec(
+                                                                "DROP TRIGGER reject_removals");
+                                                    }),
+                "Could not clear the removals write failure");
+    }
+    // Importing a catalogue without a settings file keeps its removals.
+    {
+        const auto directory = root.filePath("imported-dismissed");
+        require(QDir().mkpath(directory), "Cannot create the removals import fixture");
+        write(directory + "/library.json",
+              "{\"schema\":1,\"folders\":[],\"books\":[],"
+              "\"settings\":{\"dismissed_recent\":[\"gone\"]}}");
+        Index imported, reopened;
+        require(imported.loadDatabase(directory)
+                        && imported.settings.dismissedRecent.contains("gone")
+                        && reopened.loadDatabase(directory)
+                        && reopened.settings.dismissedRecent.contains("gone"),
+                "Importing the Library lost its removals from Recent");
+    }
     {
         const auto history = root.filePath("dismissed-recent");
         Index seed;

@@ -15,6 +15,60 @@ const QStringList fields{ "key",      "folder",       "name",     "title",    "a
                           "series",   "series_index", "size",     "modified", "added",  "opened",
                           "metadata", "percent",      "finished", "mark",     "hidden" };
 
+// Removals from Recent books keep accumulating, so they are stored with the catalogue, not
+// in the size-capped settings file. Older profiles still have them there.
+const QStringList dismissalKeys{ "dismissed_recent", "dismissed_native_openings" };
+
+QJsonObject viewOptions(const Settings &settings)
+{
+    auto options = settings.json();
+    for (const auto &key : dismissalKeys)
+        options.remove(key);
+    return options;
+}
+
+// The removals, as the payload of the catalogue's profile_state row.
+QByteArray dismissalRecord(const Settings &settings)
+{
+    const auto all = settings.json();
+    QJsonObject dismissals;
+    for (const auto &key : dismissalKeys)
+        dismissals[key] = all.value(key);
+    return QJsonDocument(dismissals).toJson(QJsonDocument::Compact);
+}
+
+bool saveDismissals(const QString &directory, const Settings &settings)
+{
+    return storage::profileTransaction(directory, [&](QSqlDatabase &db) {
+        QSqlQuery query(db);
+        if (!query.prepare("UPDATE profile_state SET payload=CAST(? AS TEXT) WHERE name='library'"))
+            return false;
+        query.addBindValue(dismissalRecord(settings));
+        return query.exec() && query.numRowsAffected() == 1;
+    });
+}
+
+// Saves the removals, then `options` in the settings file, which drops any older removals.
+bool saveSettings(const QString &directory, const Settings &settings, const QJsonObject &options)
+{
+    if (!saveDismissals(directory, settings))
+        return false;
+    auto preferences = storage::readPreferences(directory + "/reader-settings.json");
+    if (preferences.status != storage::ReadStatus::Ok
+        && preferences.status != storage::ReadStatus::Missing)
+        return false;
+    const auto known = preferences.object.value("library").toObject();
+    auto updated = known;
+    for (const auto &key : dismissalKeys)
+        updated.remove(key);
+    for (auto it = options.begin(); it != options.end(); ++it)
+        updated[it.key()] = it.value();
+    return updated == known
+            || storage::updatePreferences(directory + "/reader-settings.json",
+                                          qt::object({ { "library", known } }),
+                                          qt::object({ { "library", updated } }));
+}
+
 bool textColumn(int column)
 {
     return column <= 6 || column == 15;
@@ -166,15 +220,17 @@ bool Index::loadDatabase(const QString &directory)
 {
     Index loaded;
     const auto legacy = directory + "/library.json";
-    bool imported = false;
+    bool imported = false, olderDismissals = false;
     const bool ok = storage::profileTransaction(directory, [&](QSqlDatabase &db) {
         QSqlQuery query(db);
         query.setForwardOnly(true);
-        if (!query.exec("SELECT format FROM profile_state WHERE name='library'"))
+        if (!query.exec("SELECT format,CAST(payload AS BLOB) FROM profile_state "
+                        "WHERE name='library'"))
             return false;
         const bool exists = query.next();
         if (exists && query.value(0).toInt() != 1)
             return false;
+        QByteArray record = exists ? query.value(1).toByteArray() : QByteArray("{}");
         query.finish();
         auto preferences = storage::readPreferences(directory + "/reader-settings.json");
         if (preferences.status != storage::ReadStatus::Ok
@@ -189,14 +245,18 @@ bool Index::loadDatabase(const QString &directory)
                 return false;
             if (!preferences.object.contains("library")) {
                 const auto before = preferences.object;
-                preferences.object["library"] = loaded.settings.json();
+                preferences.object["library"] = viewOptions(loaded.settings);
                 if (!storage::updatePreferences(directory + "/reader-settings.json", before,
                                                 preferences.object))
                     return false;
+                record = dismissalRecord(loaded.settings);
             }
             if (!saveRows(db, loaded)
-                || !query.exec(
-                        "INSERT INTO profile_state(name,format,payload) VALUES('library',1,'{}')"))
+                || !query.prepare("INSERT INTO profile_state(name,format,payload) "
+                                  "VALUES('library',1,CAST(? AS TEXT))"))
+                return false;
+            query.addBindValue(record);
+            if (!query.exec())
                 return false;
             if (source.status == storage::ReadStatus::Ok) {
                 QFile file(legacy);
@@ -244,12 +304,26 @@ bool Index::loadDatabase(const QString &directory)
             if (query.lastError().isValid())
                 return false;
         }
-        loaded.settings = Settings::fromJson(preferences.object.value("library").toObject());
+        const auto stored = storage::parseJsonObject(record);
+        if (stored.status != storage::ReadStatus::Ok)
+            return false;
+        const auto options = preferences.object.value("library").toObject();
+        loaded.settings = Settings::fromJson(options);
+        for (const auto &key : dismissalKeys)
+            olderDismissals = olderDismissals || options.contains(key);
+        const auto dismissed = Settings::fromJson(stored.object).dismissedRecent;
+        for (auto it = dismissed.cbegin(); it != dismissed.cend(); ++it) {
+            auto &opened = loaded.settings.dismissedRecent[it.key()];
+            opened = qMax(opened, it.value());
+        }
         return true;
     });
     if (!ok)
         return false;
     *this = std::move(loaded);
+    // A failure leaves the older list in place for the next load.
+    if (olderDismissals)
+        saveSettings(directory, settings, {});
     // Also retries a rename interrupted after the previous successful commit.
     if (imported || QFile::exists(legacy))
         storage::archiveImportedSource(directory, legacy);
@@ -257,25 +331,6 @@ bool Index::loadDatabase(const QString &directory)
 }
 
 namespace {
-bool saveSettings(const QString &directory, const Settings &settings)
-{
-    auto preferences = storage::readPreferences(directory + "/reader-settings.json");
-    if (preferences.status != storage::ReadStatus::Ok
-        && preferences.status != storage::ReadStatus::Missing)
-        return false;
-    const auto known = preferences.object.value("library").toObject();
-    const auto next = settings.json();
-    auto updated = known;
-    for (auto it = next.begin(); it != next.end(); ++it)
-        updated[it.key()] = it.value();
-    if (updated != known
-        && !storage::updatePreferences(directory + "/reader-settings.json",
-                                       qt::object({ { "library", known } }),
-                                       qt::object({ { "library", updated } })))
-        return false;
-    return true;
-}
-
 bool supportedCatalogue(QSqlDatabase &db)
 {
     QSqlQuery query(db);
@@ -286,24 +341,24 @@ bool supportedCatalogue(QSqlDatabase &db)
 
 bool Index::saveDatabase(const QString &directory) const
 {
-    return saveSettings(directory, settings)
-            && storage::profileTransaction(directory, [&](QSqlDatabase &db) {
-                   return supportedCatalogue(db) && saveRows(db, *this);
-               });
+    return storage::profileTransaction(
+                   directory,
+                   [&](QSqlDatabase &db) { return supportedCatalogue(db) && saveRows(db, *this); })
+            && saveSettings(directory, settings, viewOptions(settings));
 }
 
 bool CatalogueChanges::saveDatabase(const QString &directory) const
 {
-    if (settingsChanged && !saveSettings(directory, settings))
-        return false;
-    if (books.isEmpty() && removedBooks.isEmpty() && !foldersChanged)
-        return true;
-    return storage::profileTransaction(directory, [&](QSqlDatabase &db) {
-        QList<QByteArray> removed;
-        for (const auto &key : removedBooks)
-            removed.append(storage::profileBytes(key));
-        return supportedCatalogue(db) && saveBooks(db, books, removed)
-                && (!foldersChanged || saveFolders(db, folders));
-    });
+    // Reading progress and settings are saved separately: neither failure holds back the other.
+    const bool rows = (books.isEmpty() && removedBooks.isEmpty() && !foldersChanged)
+            || storage::profileTransaction(directory, [&](QSqlDatabase &db) {
+                          QList<QByteArray> removed;
+                          for (const auto &key : removedBooks)
+                              removed.append(storage::profileBytes(key));
+                          return supportedCatalogue(db) && saveBooks(db, books, removed)
+                                  && (!foldersChanged || saveFolders(db, folders));
+                      });
+    const bool saved = !settingsChanged || saveSettings(directory, settings, viewOptions(settings));
+    return rows && saved;
 }
 } // namespace kobalt::library
