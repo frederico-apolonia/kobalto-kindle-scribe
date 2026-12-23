@@ -17,8 +17,14 @@ if(NOT VARIANT STREQUAL "fresh")
     file(WRITE "${legacy}" "{\"schema\":1,\"book\":\"file://${book}\",\"kindle_migration_probe\":{\"preserve\":true}}")
     set(migration KOBALT_KINDLE_MIGRATION_CHECK=1)
 endif()
+# Detailed diagnostics are opt-in: only the fresh profile asks for them.
+set(detailed false)
+if(VARIANT STREQUAL "fresh")
+    set(detailed true)
+    file(WRITE "${profile}/data/diagnostics-enabled" "")
+endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env "QT_QPA_PLATFORM=minimal:enable_fonts:freetype" "TMPDIR=${profile}/tmp"
-    "KOBALT_HOME=${profile}" ${migration} "KOBALT_KINDLE_RESCAN_BOOK=${ROOT}/tests/fixtures/kobalt-benchmark.kepub.epub"
+    "KOBALT_HOME=${profile}" "KOBALT_DIAGNOSTICS=0" ${migration} "KOBALT_KINDLE_RESCAN_BOOK=${ROOT}/tests/fixtures/kobalt-benchmark.kepub.epub"
     "${APP}" --smoke-test --profile "${profile}/data" --library "${library}"
     --book "${book}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 80)
@@ -31,6 +37,12 @@ if(VARIANT STREQUAL "fresh" AND result STREQUAL "0")
     string(JSON custom ERROR_VARIABLE no_custom GET "${preferences}" header_footer_custom)
     if((NOT missing AND NOT preset STREQUAL "default") OR NOT no_custom)
         set(result "A new Kindle profile must use the default header and footer")
+    endif()
+endif()
+if(result STREQUAL "0")
+    file(STRINGS "${profile}/data/diagnostics/events.jsonl" startup REGEX "\"event\":\"startup\"")
+    if(NOT startup MATCHES "\"verbose\":${detailed}")
+        set(result "Detailed diagnostics must be ${detailed} for this profile: ${startup}")
     endif()
 endif()
 file(REMOVE_RECURSE "${profile}")

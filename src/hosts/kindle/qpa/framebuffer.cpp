@@ -192,14 +192,19 @@ void KindleFramebuffer::present(const QImage &source, const QRegion &damage,
         }
     }
     ++flushCount;
-    qInfo().nospace() << "kindle: flush=" << flushCount
-                      << " rects=" << destinationDamage.rectCount() << " blit=" << destination.x()
-                      << ',' << destination.y() << ' ' << destination.width() << 'x'
-                      << destination.height() << " refresh=" << refresh.x() << ',' << refresh.y()
-                      << ' ' << refresh.width() << 'x' << refresh.height()
-                      << " rot=" << (rotated ? 180 : 0) << " mode=" << (dryRun ? "dry-" : "")
-                      << (fullRefreshPending ? "full" : "partial") << " convert_ms=" << convertMs
-                      << " submit_ms=" << submitMs << " wait_ms=" << waitMs;
+    // A line per flush is a storage write on every page turn.
+    static const bool trace = qEnvironmentVariableIntValue("KOBALT_KINDLE_TRACE") != 0;
+    if (trace)
+        qInfo().nospace() << "kindle: flush=" << flushCount
+                          << " rects=" << destinationDamage.rectCount()
+                          << " blit=" << destination.x() << ',' << destination.y() << ' '
+                          << destination.width() << 'x' << destination.height()
+                          << " refresh=" << refresh.x() << ',' << refresh.y() << ' '
+                          << refresh.width() << 'x' << refresh.height()
+                          << " rot=" << (rotated ? 180 : 0) << " mode=" << (dryRun ? "dry-" : "")
+                          << (fullRefreshPending ? "full" : "partial")
+                          << " convert_ms=" << convertMs << " submit_ms=" << submitMs
+                          << " wait_ms=" << waitMs;
     firstFrame = false;
     fullRefreshPending = false;
 }

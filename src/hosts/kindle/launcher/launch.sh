@@ -27,6 +27,10 @@ LOCKED=0
 DEADMAN_PID=
 
 mkdir -p "$HOME_DIR" 2>/dev/null
+# Keep the log and one earlier one, so that they cannot fill the user partition.
+if [ -f "$LOG" ] && [ "$(wc -c <"$LOG")" -gt 1048576 ]; then
+    mv -f "$LOG" "$LOG.previous"
+fi
 exec >>"$LOG" 2>&1
 echo "kobalt: start $(date)"
 echo "kobalt: env stack=$(ulimit -s) lang=$LANG ld=$LD_LIBRARY_PATH path=$PATH"
