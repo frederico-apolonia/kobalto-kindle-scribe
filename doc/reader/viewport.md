@@ -13,9 +13,9 @@ If a book opens sideways from Nickel’s library, compare the first `reader-orie
 
 ## Viewport transitions
 
-- On Kobo, Kindle, PocketBook and the desktop preview, Kobalt starts laying out the page as soon as it accepts a turn between portrait and landscape. The screen stays as it was until the new page is ready. The page and its marks then appear together in the new orientation.
+- On Kobo, Kindle and the desktop preview, Kobalt starts laying out the page as soon as it accepts a turn between portrait and landscape. The screen stays as it was until the new page is ready. The page and its marks then appear together in the new orientation.
   - If layout takes longer than one second, the screen turns and shows grey lines until the page is ready.
-- Android controls its own rotation. Android rotation, desktop preset changes and window resizing show grey lines immediately. Text reflows after the viewport has been stable for 100 ms.
+- Desktop preset changes and window resizing show grey lines immediately. Text reflows after the viewport has been stable for 100 ms.
 - Page gestures and page buttons are ignored until the replacement is ready so they cannot use the old page coordinates.
 - If restoring the host orientation resizes the closing reader, it shows blank paper until the host takes over.
 

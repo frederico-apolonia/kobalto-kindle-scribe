@@ -13,43 +13,20 @@
   },
   {
     "group": "kobalt",
-    "name": "AndroidHiddenApiBypass",
-    "version": "4.3",
-    "description": "BOOX vendor interface access within the Android app process. Copyright LSPosed contributors.",
-    "license": "Apache License 2.0",
-    "url": "https://github.com/LSPosed/AndroidHiddenApiBypass",
-    "notices": [
-      "AndroidHiddenApiBypass-Apache-2.0"
-    ]
-  },
-  {
-    "group": "kobalt",
     "name": "Qt",
-    "version": "Android 6.11.3; device-supplied on Kobo",
-    "description": "Application controls, graphics, networking, sensors and database access. Copyright The Qt Company Ltd. and other contributors. Android bundles Qt and its third-party code. Open-source license texts are included below; Qt also offers commercial licenses.",
+    "version": "Bundled on Kindle; device-supplied on Kobo",
+    "description": "Application controls, graphics, networking, sensors and database access. Copyright The Qt Company Ltd. and other contributors. Open-source license texts are included below; Qt also offers commercial licenses.",
     "license": "LGPL v3 / GPL v3",
     "url": "https://www.qt.io",
     "notices": [
       "Qt-LGPL-3",
-      "Qt-GPL-3",
-      "Qt-Android-Third-Party"
-    ]
-  },
-  {
-    "group": "kobalt",
-    "name": "Android C++ runtime",
-    "version": "NDK 27.2.12479018",
-    "description": "LLVM libc++, libc++abi and libunwind used by the Android application. Copyright the LLVM Project contributors.",
-    "license": "Apache License 2.0 with LLVM exceptions and legacy notices",
-    "url": "https://libcxx.llvm.org/",
-    "notices": [
-      "Android-Cxx-Runtime"
+      "Qt-GPL-3"
     ]
   },
   {
     "group": "engine",
     "name": "SQLite",
-    "version": "Android Qt plugin 3.53.4; device or SDK library on other targets",
+    "version": "Device or SDK library",
     "description": "Persistent reading data, bookmarks, annotations and the standalone library. The SQLite authors dedicate their source code to the public domain.",
     "license": "Public domain",
     "url": "https://www.sqlite.org/",
@@ -178,7 +155,7 @@
   {
     "group": "engine",
     "name": "libpng",
-    "version": "Android 1.6.59; device or SDK library on other targets",
+    "version": "Device or SDK library",
     "description": "PNG decoding, by the PNG Reference Library authors.",
     "license": "PNG Reference Library License",
     "url": "http://www.libpng.org/pub/png/libpng.html",
@@ -270,8 +247,8 @@
   {
     "group": "engine",
     "name": "OpenSSL",
-    "version": "3.5.9",
-    "description": "TLS for HTTPS dictionary downloads in Android builds.",
+    "version": "Bundled on Kindle",
+    "description": "TLS for HTTPS connections in Kindle builds.",
     "license": "Apache License 2.0",
     "url": "https://openssl-library.org/",
     "notices": [

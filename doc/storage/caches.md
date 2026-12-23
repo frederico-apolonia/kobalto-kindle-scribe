@@ -6,8 +6,7 @@ Caches hold no reading data. Kobalt can always rebuild them, and rebuilding neve
 
 - On Kobo in integrated mode, Blaze keeps parsed books in `.adds/kobalt/userdata/.cache/` in Hybrid and Accurate modes. Local providers use this cache by default. Native providers must opt in.
 - Beta 8 used `.cache/` and beta 9 used `.cache-blaze/`. Before Blaze first uses the cache after an upgrade to beta 10, Kobalt removes both old caches. It records completion in `.blaze-cache-v1` in the profile root. Later book opens keep the new `.cache/`. If a downgrade recreates `.cache-blaze/`, Kobalt removes it the next time it prepares the cache.
-- On Android, the cache is `blaze-documents/` in the app's cache folder. Android can clear it and leaves it out of backups. A book then parses again.
-- On PocketBook and Kindle, the cache is `.cache/` in the Kobalt profile.
+- On Kindle, the cache is `.cache/` in the Kobalt profile.
 - Desktop builds and local documents in Kobalt Library on Kobo keep no parsed books on disk. Desktop can [reuse the last book in memory](../reader/opening.md).
 - The budget is 128 MiB. The format is engine-specific binary. It is not an interchange or backup format.
 - The engine deletes files it does not recognize in the folder.

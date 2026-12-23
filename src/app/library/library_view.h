@@ -125,7 +125,7 @@ public:
     QStringList providerIds;
     CheckForUpdate checkForUpdate;
     UpdateChannelPreference updatePreference;
-    std::function<void()> addFolder, openFile, rescan, exitApp, openPocketBookIntegration;
+    std::function<void()> addFolder, openFile, rescan, exitApp;
     bool exitToHome = false;
     std::function<void(const Settings &settings)> settingsChanged;
     // On Android a book opened on its own is Kobalt's copy, which removal

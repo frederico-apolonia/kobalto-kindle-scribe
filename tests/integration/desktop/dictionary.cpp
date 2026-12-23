@@ -752,7 +752,6 @@ void DesktopTests::dictionaryDismissal()
     openPrologueBody(fixture);
     auto *page = static_cast<ReadingPage *>(fixture.widget("readingPage"));
     auto *reader = fixture.window.readerWindow();
-    auto *canvas = fixture.window.findChild<QGraphicsView *>();
     const auto word = fixture.wordPoint();
     QVERIFY(word.x() >= 0);
     const auto position = fixture.state().value("position");
@@ -760,7 +759,7 @@ void DesktopTests::dictionaryDismissal()
     QTRY_VERIFY(fixture.visible("dictionary"));
     QVERIFY(page->annotationContains(word - QPoint(0, page->topHeight())));
     QVERIFY(!qobject_cast<QAbstractButton *>(fixture.widget("readingMenuAnnotate"))->isChecked());
-    android::takeRefreshFrame(reader, canvas->viewport(), QRegion(page->rect()));
+    platform::takeScreenCleanup(reader);
     if (action == 4) {
         auto *dictionary = fixture.widget("dictionary");
         reader->hide();
@@ -791,9 +790,8 @@ void DesktopTests::dictionaryDismissal()
     QVERIFY(page->annotationHandleHitRegion().isEmpty());
     QVERIFY(!fixture.visible("annotationPopover"));
     QVERIFY(!qobject_cast<QAbstractButton *>(fixture.widget("readingMenuAnnotate"))->isChecked());
-    const QRegion damage(page->rect());
-    QVERIFY(android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
-    QVERIFY(!android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
+    QVERIFY(platform::takeScreenCleanup(reader));
+    QVERIFY(!platform::takeScreenCleanup(reader));
 }
 
 void DesktopTests::dictionaryRemoval()

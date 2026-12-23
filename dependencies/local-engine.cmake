@@ -21,7 +21,7 @@ function(kobalt_local_engine)
     # The same search paths as dependencies/CMakeLists.txt uses for a Kobo SDK.
     if(KOBALT_QT_MAJOR EQUAL 5)
         string(APPEND pkgconfig ":${CMAKE_SYSROOT}/usr/lib/pkgconfig")
-    elseif(KOBALT_QT_MAJOR EQUAL 6 AND CMAKE_CROSSCOMPILING AND NOT ANDROID)
+    elseif(KOBALT_QT_MAJOR EQUAL 6 AND CMAKE_CROSSCOMPILING)
         string(APPEND pkgconfig ":/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig")
     endif()
     set(environment --unset=PKG_CONFIG_SYSROOT_DIR "PKG_CONFIG_PATH=${pkgconfig}"
@@ -46,8 +46,8 @@ function(kobalt_local_engine)
         -DAUTO=OFF -DFREETYPE=ON -DHARFBUZZ=ON -DLIBPNG=ON -DLIBJPEG=ON -DLIBWEBP=ON -DGIF=ON -DLUNASVG=ON
         -DZLIB=ON -DUTF8PROC=ON -DFRIBIDI=ON -DLIBUNIBREAK=ON
         -DMATHML=ON -DMD4C=ON)
-    if((KOBALT_KINDLE OR KOBALT_POCKETBOOK) AND CMAKE_CROSSCOMPILING)
-        # The standalone device SDKs keep zlib in its runtime prefix outside the sysroot.
+    if(KOBALT_KINDLE AND CMAKE_CROSSCOMPILING)
+        # The standalone device SDK keeps zlib in its runtime prefix outside the sysroot.
         list(APPEND options
             "-DCMAKE_C_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}"
             "-DCMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES=${ZLIB_INCLUDE_DIRS}")
@@ -55,12 +55,8 @@ function(kobalt_local_engine)
     if(CMAKE_TOOLCHAIN_FILE)
         list(APPEND options "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
     endif()
-    if(ANDROID)
-        list(APPEND options "-DANDROID_ABI=${ANDROID_ABI}" "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
-            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON "-DANDROID_NDK=${ANDROID_NDK}")
-    endif()
     if(NOT CMAKE_CROSSCOMPILING)
-        # The desktop app also loads Qt's FreeType. Kobo and Android rename
+        # The desktop app also loads Qt's FreeType. Kobo renames
         # these functions in their reader-engine archive instead.
         list(APPEND options -DKOBALT_FONT_GLYPH_FUNCTIONS=ON)
     endif()

@@ -15,7 +15,6 @@ Settings > Styling includes Book Normalization.
 
 - Kobo spans and their IDs stay intact, including in kepubify conversions. The original EPUB is never rewritten. Turning the option off restores the current Kobalt styling. Changing the mode reflows pages while retaining the source reading anchor.
 
-
 - Book normalization includes independent Use Kobalt page margins and Reduce chapter-start spacing rules.
   - The first overrides HTML and body margins and padding so the Layout margins apply. The second removes margins at forced page breaks. Space above illustrations at chapter starts is preserved. If a float extends into a discarded chapter-start margin, Kobalt keeps the part of the margin the float needs. Both rules are on in Recommended and Full.
   - Turn either off in Custom to keep that publisher styling. The current book reflows without losing its reading position. Text and Layout controls still apply. CSS `@page` rules remain unsupported by the renderer.
@@ -44,7 +43,6 @@ Kobalt does not create the file or ship a default. Create it as a plain text fil
 |---|---|
 | Kobo | `.adds/kobalt/userdata/userstyle.css` on the Kobo drive, beside `settings.json` |
 | macOS development app | `~/Library/Application Support/Kobalt/Kobalt/config/userstyle.css`, beside `reader-settings.json` |
-| Android | The app-private `config/` directory. There is no in-app file picker or editor. |
 
 - Updates keep the file. It is not part of the asset manifest, so editing or deleting it does not affect installation checks.
 

@@ -750,19 +750,6 @@ void DesktopTests::settingsRendering()
     QVERIFY(!fixture.window.findChild<QWidget *>("settingsRendering_fast"));
 }
 
-void DesktopTests::settingsAndroidBrightness_data()
-{
-    screenshotVariants();
-}
-
-void DesktopTests::settingsAndroidBrightness()
-{
-    QFETCH(int, preset);
-    QFETCH(bool, dark);
-    checkAndroidBrightness(preset, dark, false);
-    checkAndroidBrightness(preset, dark, true);
-}
-
 void DesktopTests::settingsAutomaticOpening()
 {
     auto opening = std::make_shared<bool>(true);

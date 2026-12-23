@@ -195,19 +195,17 @@ void DesktopTests::links()
     QTRY_VERIFY(fixture.visible("selectionLink"));
     QVERIFY(fixture.stored("highlights.json", "highlights").isEmpty());
     auto *reader = fixture.window.readerWindow();
-    auto *canvas = fixture.window.findChild<QGraphicsView *>();
-    QVERIFY(reader && canvas);
-    const QRegion damage(page->rect());
-    android::takeRefreshFrame(reader, canvas->viewport(), damage);
+    QVERIFY(reader);
+    platform::takeScreenCleanup(reader);
     QVERIFY(fixture.press("selectionLink"));
     QTRY_VERIFY(fixture.visible("linkPanel"));
     QVERIFY(!fixture.widget("linkActions"));
-    QVERIFY(!android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
+    QVERIFY(!platform::takeScreenCleanup(reader));
     QVERIFY(fixture.press("linkClose"));
     QTRY_VERIFY(!fixture.visible("linkPanel"));
     QCOMPARE(fixture.state().value("position"), origin);
-    QVERIFY(android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
-    QVERIFY(!android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
+    QVERIFY(platform::takeScreenCleanup(reader));
+    QVERIFY(!platform::takeScreenCleanup(reader));
     const auto originImage = reading->image;
     for (const auto *label : { "short note", "long note", "legacy note" }) {
         const auto reference = fixture.linkPoint(path, label);

@@ -4,14 +4,6 @@
 
 - Automatic clock and reading-estimate updates repaint only the changed header and footer pixels. They do not use the page-turn refresh policy for images or colour. The clock updates each minute in every slot, including a custom layout.
 
-## BOOX refresh policy
-
-- On BOOX, Android uses a separate refresh policy.
-  - With Standard, light-background text turns request REGAL for the reading body. Changed header and footer content uses GU in separate rectangles, leaving unchanged content outside those rectangles. Controls use GU throughout the app, including the Library and book-opening screen.
-  - System > Nitpicks > Page turn refresh strength is available when Android can use the BOOX refresh API. Standard keeps the existing refresh modes. Strong requests GC for the changed reading area on completed turns, including turns away from images. Header and footer updates still use GU. The cleanup interval still controls whole-screen GC requests. The BOOX API takes a region and waveform. Firmware controls how the panel applies them.
-  - Returning from a book keeps the previous frame visible until Android restores its system bars and the Library has its final layout, then requests cleanup. A requested cleanup covers the whole Android surface with GC.
-  - Tapping the centre of the page to dismiss the reading menu requests this cleanup, as on Kobo. BOOX app optimization must allow the app to control refreshes. These Android rules do not change Kobo page turns.
-
 ## Kobo page turns and screen flashes
 
 The shared reader decides when to request a screen cleanup and supplies refresh intent for text, covers and reading pages. Qt supplies the painted damage. The page also supplies image and colour regions from both pages and can request a sweep for a completed turn. Kobo maps those requests to its native waveforms, update modes and batching while Nickel owns the display.
@@ -57,17 +49,12 @@ The shared reader decides when to request a screen cleanup and supplies refresh 
 - Compatible key damage within the visible search keyboard uses one rectangle instead of one refresh per key. Showing an already visible keyboard keeps its stacking order. Unchanged keyboard-only paints skip submission when their pixels already received the same refresh policy. Changed keys and cleanup still refresh.
 - Brightness and warmth notices skip unchanged rounded levels.
 
-## Desktop and Android page animations
+## Desktop page animations
 
-- In the desktop reader preview and on ordinary Android screens, Settings > Display > Page turn animations is a checkbox, off by default.
+- In the desktop reader preview, Settings > Display > Page turn animations is a checkbox, off by default.
   - It enables a 180 ms software sweep with an ease-in/ease-out curve. Sweep replaces stationary columns in the same band order as the e-paper sweep. Update timing follows the active display's reported refresh rate. The effect runs after a tap or completed swipe.
   - It animates the reading body and its highlights; headers and footers stay still. A new touch, hiding the reader or a geometry change ends the effect on the completed destination page.
   - The selection is global and uses the optional `page_turn_animation` preference, with `off` and `sweep` values. Missing or unknown values use Off. Earlier `curl` and `fade` selections load as enabled Sweep. This does not change Kobo's `page_animations` preference.
-  - ONYX/BOOX devices keep their native e-ink refresh path. A BOOX-specific native animation is not implemented.
-
-## PocketBook page animations
-
-Page turn animations are off by default on monochrome and color PocketBooks. Kobalt uses the choice saved in Settings > Display. Like the Libra 2, PocketBook shows the light-mode compatibility warning. Eligible text pages sweep in the direction of the turn. Dark mode and screen cleanups use the normal refresh.
 
 ## Kindle page animations
 

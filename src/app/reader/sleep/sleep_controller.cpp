@@ -322,7 +322,7 @@ sleep::Design SleepController::statusPick(bool poweredOff)
 
 bool SleepController::privateScreen() const
 {
-    return sources.allowPrivate && (pendingHide || book->hideBookOnSleepScreen());
+    return pendingHide || book->hideBookOnSleepScreen();
 }
 
 void SleepController::captureExit(State state, bool poweredOff)

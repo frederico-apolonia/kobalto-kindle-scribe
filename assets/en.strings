@@ -16,7 +16,6 @@
 "bookmarks.custom_help_action" = "Help";
 "bookmarks.custom_help_title" = "Custom Bookmark Icons";
 "bookmarks.custom_help_kobo" = "Copy your SVG files to .adds/kobalt/userdata/custom-pins/ over USB.";
-"bookmarks.custom_help_android" = "In Library, open More > Resource Folders and choose your custom icon folder.";
 "bookmarks.custom_help_desktop" = "Copy your SVG files to:\n%1";
 "bookmarks.custom_help_reload" = "Close and reopen your book to load them. Your icons appear first.";
 "bookmarks.custom_help_limits" = "You can add 120 icons. Depending on how they are formatted, icons may not load correctly.";
@@ -210,8 +209,6 @@
 "kindle.returning_to_home" = "RETURNING TO KINDLE";
 "kindle.restarting_home" = "Restarting Kindle Home. This may take a few minutes.";
 
-/* android */
-
 /* library */
 "library.title" = "Library";
 "library.about" = "About Kobalt";
@@ -220,22 +217,6 @@
 "library.count_one" = "1 book";
 "library.search" = "Search library";
 "library.search_placeholder" = "Title, author or series";
-"pocketbook.starting" = "Starting Kobalt…";
-"pocketbook.integration" = "PocketBook integration";
-"pocketbook.integration_intro" = "Choose how to open your books and where to browse them.";
-"pocketbook.show_kobalt_library_description" = "Open Kobalt's Library from Applications and when you close a book.";
-"pocketbook.change_default" = "To change this later, open Kobalt from PocketBook's Applications menu.";
-"pocketbook.change_library" = "To change this later, open More (⋯) > PocketBook integration in Kobalt's Library.";
-"pocketbook.continue" = "Continue";
-"pocketbook.finish" = "Finish";
-"pocketbook.integration_restore_error" = "Couldn't change the default EPUB reader or restore your Library setting. Check both choices and try again.";
-"pocketbook.integration_error" = "Couldn't update the EPUB readers. Check that the device storage is writable and the EPUB entries in extensions.cfg are valid.";
-"pocketbook.default_reader" = "Use Kobalt as the default EPUB reader";
-"pocketbook.default_reader_description" = "Open EPUB and EPUB3 books from PocketBook in Kobalt.";
-"pocketbook.default_reader_off_title" = "Restore the previous EPUB readers?";
-"pocketbook.default_reader_off_description" = "PocketBook will use the previous default for each extension. You can still select Kobalt in Open with.";
-"pocketbook.default_reader_off" = "Restore defaults";
-"pocketbook.no_book" = "PocketBook opened Kobalt without a readable EPUB. Select the book again in PocketBook's Library.";
 "library.close_search" = "Close search";
 "library.add_folder" = "Add folder";
 "library.more" = "More";
@@ -330,7 +311,6 @@
 "about.automatic_updates_detail" = "Check once a day when you open a book while Wi-Fi is already on. Kobalt never turns on Wi-Fi for this check.";
 "about.available_title" = "An update for Kobalt is available";
 "about.available_notice" = "Kobalt %1 is available. Updating will save your reading progress and restart your device.";
-"about.android_update_offer" = "Kobalt build %1 is available. Download the APK and confirm the update in Android.";
 "about.update_not_now" = "Not Now";
 "about.update_now" = "Update Now";
 "about.update_channel" = "Update channel";
@@ -1355,7 +1335,7 @@
 "debug.radio_host" = "Radio host";
 "debug.radio_host_description" = "Simulates the radios of a device. Desktop builds only.";
 "debug.radio_none" = "No radio control";
-"debug.radio_none_description" = "Like Android. The Wi-Fi and Bluetooth button is hidden.";
+"debug.radio_none_description" = "The Wi-Fi and Bluetooth button is hidden.";
 "debug.radio_kobo4" = "Kobo 4.x";
 "debug.radio_kobo4_description" = "Turning Bluetooth on turns Wi-Fi on.";
 "debug.radio_kobo4_no_bluetooth" = "Kobo 4.x without Bluetooth";
@@ -1381,7 +1361,6 @@
 "sync.position_unavailable" = "The synced position could not be located. Your reading position has not changed.";
 "sync.same" = "The synced position matches where you are right now. Do you want to apply the synced status anyway?";
 "sync.unlocated" = "A newer synced reading position is available, but its location could not be compared with your current position.";
-
 
 "navigation.chapters" = "CHAPTERS";
 "navigation.seek" = "NAVIGATE";
@@ -1861,7 +1840,6 @@
 "settings.inherit_header_footer" = "Inherit header and footer from the last book";
 "settings.inherit_header_footer_description" = "New books copy the header and footer settings from the last book you opened, without changing books that already have their own settings.";
 
-
 "settings.minimal_annotation_mode" = "Minimal annotation mode";
 "settings.minimal_annotation_mode_description" = "Hide the annotation bar. Tap text or blank space, then choose Stop highlighting to exit.";
 
@@ -2053,9 +2031,6 @@
 
 "settings.widows_orphans_summary" = "Control single lines at page edges.";
 
-
-
-
 "settings.justification_tracking_off_description" = "Keep normal letter spacing.";
 
 "settings.justification_tracking_subtle_description" = "Allow a little extra letter spacing.";
@@ -2081,7 +2056,6 @@
 "annotations.style_dotted" = "Dotted";
 "annotations.help_title" = "Highlight mode is enabled";
 "annotations.help_text" = "Long press a word to start selection. Tap the selection to mark text.";
-
 
 "settings.justification_tracking_current_justified" = "Text is currently justified, so this preference can affect its letter spacing. It affects all books.";
 "settings.justification_tracking_current_left" = "Text is currently left-aligned, so this preference won't make a difference right now, but it does affect all books.";
@@ -2176,7 +2150,7 @@
 "kosync.match_filename_description" = "Match the exact filename, including its extension. Different files with the same name share progress.";
 "kosync.matching_changed" = "Document matching changed.";
 
-"kosync.filename_unavailable" = "The original filename is unavailable. Reimport this book on Android, or choose Binary matching.";
+"kosync.filename_unavailable" = "The original filename is unavailable. Choose Binary matching.";
 
 "kosync.comparing_positions" = "Comparing reading positions…";
 "kosync.chapter_unavailable" = "Chapter unavailable";
@@ -2453,7 +2427,7 @@
 "words.no_entry" = "No dictionary entry · Added by you";
 "words.no_entry_detail" = "The dictionary had no entry for this word. You added it to My Words yourself.";
 
-/* Android resource folders */
+/* Resource folders */
 "library.resource_folders" = "Resource Folders";
 "library.resource_folders_description" = "Choose folders for dictionaries, fonts and custom icons. Changes take effect the next time you open a book.";
 "library.dictionary_folder" = "Dictionaries";

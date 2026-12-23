@@ -69,10 +69,6 @@ private slots:
     void libraryCanvasChildUpdates();
     void libraryCanvasFollowsViewport_data();
     void libraryCanvasFollowsViewport();
-    void booxAppCanvases_data();
-    void booxAppCanvases();
-    void booxLibraryHandoff_data();
-    void booxLibraryHandoff();
     void libraryOnboardingLayout_data();
     void libraryOnboardingLayout();
     void libraryScanCaption_data();

@@ -10,26 +10,6 @@ function(kobalt_regressions group)
         if(check MATCHES "^(plain_archive|reading_book|bookmark_session|highlight_session|reader_session|chapter_parity)$")
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/tests/support/plain_archive.cpp")
         endif()
-        if(check STREQUAL "pocketbook_frontlight")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/frontlight.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}" "${source}" "${KOBALT_ROOT}/tests/support/pocketbook")
-            target_link_libraries(kobalt-${name}-tests PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
-            set_target_properties(kobalt-${name}-tests PROPERTIES ENABLE_EXPORTS ON)
-        endif()
-        if(check STREQUAL "pocketbook_color_refresh")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE Qt6::Gui)
-        endif()
-        if(check STREQUAL "pocketbook_sleep_art")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/sleep_art.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Gui)
-        endif()
-        if(check STREQUAL "pocketbook_home_progress")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/home_progress.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Sql)
-        endif()
         if(check STREQUAL "kindle_network")
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kindle/network.cpp"
                 "${KOBALT_ROOT}/src/hosts/kindle/properties.cpp")
@@ -37,20 +17,7 @@ function(kobalt_regressions group)
             target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
             target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Network Qt6::Test)
         endif()
-        if(check STREQUAL "pocketbook_network")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/network.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}" "${KOBALT_ROOT}/tests/support/pocketbook")
-            target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Network)
-        endif()
-        if(check STREQUAL "pocketbook_instance_lock")
-            target_sources(kobalt-${name}-tests PRIVATE "${source}/hosts/pocketbook/instance_lock.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${source}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE Qt6::Network Qt6::Test)
-        elseif(check STREQUAL "pocketbook_associations")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/associations.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Core)
-        elseif(check STREQUAL "native_sync_network")
+        if(check STREQUAL "native_sync_network")
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kobo/common/native_sync_network.cpp"
                 "${KOBALT_ROOT}/src/hosts/kobo/common/native_sync_network.h"
                 "${KOBALT_ROOT}/src/hosts/kobo/common/window_presentation.cpp"
@@ -134,12 +101,6 @@ function(kobalt_regressions group)
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kobo/common/standby_input.cpp")
             target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
             target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::GuiPrivate)
-        elseif(check STREQUAL "pocketbook_orientation")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/pocketbook/orientation.cpp"
-                "${source}/platform/api/reader_orientation.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}" "${source}" "${KOBALT_ROOT}/tests/support/pocketbook")
-            target_link_libraries(kobalt-${name}-tests PRIVATE Qt6::Gui Qt6::Sensors)
-            set_target_properties(kobalt-${name}-tests PROPERTIES AUTOMOC ON)
         elseif(check STREQUAL "preview_paint")
             target_link_libraries(kobalt-${name}-tests PRIVATE kobalt_render)
         elseif(check STREQUAL "logical_word_counter")
@@ -155,21 +116,6 @@ function(kobalt_regressions group)
             # This target injects thread launch failures and clock changes.
             target_sources(kobalt-${name}-tests PRIVATE "${source}/storage/record_writer.cpp")
             target_compile_definitions(kobalt-${name}-tests PRIVATE KOBALT_TEST_RECORD_WRITER)
-        endif()
-        if(check STREQUAL "android_assets")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/android/assets.cpp")
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            set(fixture "${CMAKE_CURRENT_BINARY_DIR}/android-asset-fixture")
-            file(MAKE_DIRECTORY "${fixture}/hyph")
-            set(pattern "fixture patterns\n")
-            string(SHA256 hash "${pattern}")
-            string(LENGTH "${pattern}" size)
-            file(WRITE "${fixture}/hyph/fixture.pattern" "${pattern}")
-            # Simulate a package that omits the optional packed dictionary.
-            string(SHA256 packed_hash "packed")
-            file(WRITE "${fixture}/manifest.json" "{\"schema\":1,\"version\":\"${KOBALT_VERSION}\",\"files\":[{\"path\":\"hyph/fixture.pattern\",\"size\":${size},\"sha256\":\"${hash}\"},{\"path\":\"hyph/Dutch.khg\",\"size\":6,\"sha256\":\"${packed_hash}\"}]}")
-            qt_add_resources(kobalt-${name}-tests android_asset_fixture PREFIX "/android-assets" BASE "${fixture}"
-                FILES "${fixture}/manifest.json" "${fixture}/hyph/fixture.pattern")
         endif()
         # Text samples read their heading and paragraphs from the Styling sample.
         if(check STREQUAL "text_sample")
@@ -202,8 +148,7 @@ function(kobalt_regressions group)
             set_target_properties(kobalt-${name}-tests PROPERTIES ENABLE_EXPORTS ON)
         endif()
         if(check STREQUAL "reader")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kobo/common/engine_positions.cpp"
-                "${KOBALT_ROOT}/src/hosts/pocketbook/positions.cpp")
+            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kobo/common/engine_positions.cpp")
             target_compile_definitions(kobalt-${name}-tests PRIVATE KOBALT_TEST_FIXTURES="${KOBALT_ROOT}/tests/fixtures")
         endif()
         if(check MATCHES "^(reader|document_cache|page_estimate)$")
@@ -233,7 +178,7 @@ function(kobalt_regressions group)
         endif()
         if(check STREQUAL "nickel_book_menu")
             set(arguments "${test_book};$<TARGET_FILE:kobalt-document-fixture>")
-        elseif(check STREQUAL "alternate_layout" OR check STREQUAL "pocketbook_home_progress")
+        elseif(check STREQUAL "alternate_layout")
             set(arguments "${test_book}")
         endif()
         set(test_timeout 120)
@@ -250,7 +195,6 @@ function(kobalt_regressions group)
 endfunction()
 kobalt_regressions(model
     assets/storage_assets
-    hosts/android/android_assets hosts/android/android_light
     storage/profile_storage storage/legacy_profiles storage/record_writer
     support/main_thread
     storage/reading_history storage/bookmark_store storage/custom_pins storage/highlight_store
@@ -281,19 +225,8 @@ kobalt_regressions(model
 kobalt_regressions(model
     assets/font_axes
     hosts/kobo/touch_rotation)
-if(KOBALT_DESKTOP_SENSORS)
-    kobalt_regressions(platform
-    hosts/pocketbook/pocketbook_orientation)
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # PocketBook uses abstract sockets with Linux peer credentials.
-    kobalt_regressions(platform hosts/pocketbook/pocketbook_instance_lock)
-endif()
 kobalt_regressions(platform
     hosts/kindle/kindle_network
-    hosts/pocketbook/pocketbook_associations hosts/pocketbook/pocketbook_color_refresh
-    hosts/pocketbook/pocketbook_frontlight hosts/pocketbook/pocketbook_home_progress
-    hosts/pocketbook/pocketbook_network hosts/pocketbook/pocketbook_sleep_art
     platform/reader_orientation
     assets/font_sources assets/system_fonts
     hosts/kobo/nickel_dictionary_selection hosts/kobo/nickel_reading_pace_cache hosts/kobo/nickel_save_trace

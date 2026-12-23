@@ -1,6 +1,6 @@
 # Rendering engines
 
-Blaze renders EPUB and Markdown books. It is a hard fork of KOReader’s CREngine, which grew out of CoolReader. Kobalt maintains the fork in this repository and builds it for Kobo, Android and desktop. See [source provenance and licenses](engines/blaze.md).
+Blaze renders EPUB and Markdown books. It is a hard fork of KOReader’s CREngine, which grew out of CoolReader. Kobalt maintains the fork in this repository and builds it for Kobo, Kindle and desktop. See [source provenance and licenses](engines/blaze.md).
 
 ## Status
 

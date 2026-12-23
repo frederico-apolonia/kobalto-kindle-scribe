@@ -196,7 +196,7 @@ When a Nickel symbol that Kobalt resolves at run time is missing on a new firmwa
 
 ## KOSync: a separate sync mechanism
 
-Kobalt uses the KOSync protocol on Kobo, Kindle, PocketBook, Android and desktop. It is used only for books that Nickel's sync does not carry.
+Kobalt uses the KOSync protocol on Kobo, Kindle and desktop. It is used only for books that Nickel's sync does not carry.
 
 ### What is sent
 

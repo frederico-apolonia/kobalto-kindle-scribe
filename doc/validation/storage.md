@@ -46,4 +46,4 @@ Close performance checks separate the visible return to the Library from the end
 
 ## Limits
 
-These checks do not cut power. Durability after a power loss rests on the documented write-ahead logging guarantees of SQLite. They do not reproduce Nickel database contention on firmware, online sync, Android process termination or background delivery, or device storage latency. Process-kill checks do not validate physical power-loss durability. The Stats history interface is deferred.
+These checks do not cut power. Durability after a power loss rests on the documented write-ahead logging guarantees of SQLite. They do not reproduce Nickel database contention on firmware, online sync, or device storage latency. Process-kill checks do not validate physical power-loss durability. The Stats history interface is deferred.

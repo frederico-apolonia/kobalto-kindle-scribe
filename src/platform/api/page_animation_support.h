@@ -10,7 +10,7 @@ inline bool pageAnimationsAvailable(PageAnimationSupport support)
 
 inline bool pageAnimationsEnabled(PageAnimationSupport support, bool dark)
 {
-    // PocketBook and older Kobo i.MX displays only attempt the sweep in light mode.
+    // Older Kobo i.MX displays only attempt the sweep in light mode.
     return pageAnimationsAvailable(support)
             && !(dark && support == PageAnimationSupport::Uncertain);
 }

@@ -1,4 +1,4 @@
-# Build inputs that the desktop, Kobo and Android projects share. A platform's
+# Build inputs that the desktop, Kobo and Kindle projects share. A platform's
 # CMakeLists.txt includes this file once, after it knows KOBALT_VERSION and
 # has run kobalt_dependencies().
 #

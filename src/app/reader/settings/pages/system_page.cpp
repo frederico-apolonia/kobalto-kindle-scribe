@@ -220,12 +220,8 @@ void SystemPage::build(QWidget *systemPage, const SettingsPanelInputs &inputs, c
                 strings::get("settings.section_system_integration"));
     automaticOpeningOption =
             settingsOption(systemPage, "settingsAutomaticBookOpening",
-                           strings::get(inputs.brand == ReaderBrand::PocketBook
-                                                ? "pocketbook.default_reader"
-                                                : "settings.automatic_book_opening"),
-                           inputs.brand == ReaderBrand::PocketBook
-                                   ? strings::get("pocketbook.default_reader_description")
-                                   : inputs.automaticBookOpeningSupported
+                           strings::get("settings.automatic_book_opening"),
+                           inputs.automaticBookOpeningSupported
                                    ? strings::get("settings.automatic_book_opening_description")
                                    : strings::get("settings.unsupported_description"));
     automaticOpeningOption->setEnabled(inputs.automaticBookOpeningSupported);
@@ -247,9 +243,7 @@ void SystemPage::build(QWidget *systemPage, const SettingsPanelInputs &inputs, c
         showKobaltLibraryOption =
                 settingsOption(systemPage, "settingsShowKobaltLibrary",
                                strings::get("settings.show_kobalt_library"),
-                               strings::get(inputs.brand == ReaderBrand::PocketBook
-                                                    ? "pocketbook.show_kobalt_library_description"
-                                                    : "settings.show_kobalt_library_description"));
+                               strings::get("settings.show_kobalt_library_description"));
         showKobaltLibraryOption->setLeadingIcon(ui::ControlIcon::Grid);
         showKobaltLibraryOption->setChecked(initial.showKobaltLibrary);
         systemRows->addWidget(showKobaltLibraryOption);
@@ -283,7 +277,6 @@ void SystemPage::build(QWidget *systemPage, const SettingsPanelInputs &inputs, c
     sleepScreenButton->setEnabled(inputs.sleepScreenSupported);
     if (!inputs.sleepScreenSupported)
         sleepScreenButton->setCaption(strings::get("settings.unsupported_caption"));
-    sleepScreenButton->setVisible(inputs.brand != ReaderBrand::PocketBook);
     systemRows->addWidget(sleepScreenButton);
     sessionTimeoutButton = listAction(systemPage, nullptr, "settingsSessionTimeout",
                                       strings::get("settings.session_timeout"), [this] {
@@ -297,7 +290,6 @@ void SystemPage::build(QWidget *systemPage, const SettingsPanelInputs &inputs, c
                            strings::get("settings.hide_book_on_sleep_screen_description"));
     hideBookOnSleepOption->setEnabled(inputs.sleepScreenSupported);
     hideBookOnSleepOption->setLeadingIcon(ui::ControlIcon::EyeClosed);
-    hideBookOnSleepOption->setVisible(inputs.brand != ReaderBrand::PocketBook);
     systemRows->addWidget(hideBookOnSleepOption);
     auto *power = listAction(systemPage, systemRows, "settingsPowerSavings",
                              strings::get("settings.section_power_savings"), router.powerSavings);

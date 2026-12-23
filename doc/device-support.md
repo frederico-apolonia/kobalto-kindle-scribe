@@ -16,18 +16,6 @@ Choose the package for your firmware version. See [installation instructions](in
 | Elipsa | Elipsa, Elipsa 2E |
 | Tolino | Shine (5th generation), Shine Color, Vision Color |
 
-## PocketBook
-
-The experimental PocketBook package targets these models.
-
-| Family | Models |
-| --- | --- |
-| Verta | Verta (PB635) |
-| Verse | Verse Lite (PB619), Verse (PB629), Verse Pro (PB634), Verse Pro Color (PB634K3) |
-| Era | Era Lite (PB710), Era (PB700), Era Color (PB700K3) |
-| InkPad | InkPad 4 (PB743G), InkPad Color 3 (PB743K3) |
-| Q | Q (PB5084) |
-
 ## Kindle
 
 The experimental Kindle package requires a jailbreak. For firmware versions and model-specific caveats, see the [Kindle compatibility guide](kindle-compatibility.md).
@@ -40,6 +28,3 @@ The experimental Kindle package requires a jailbreak. For firmware versions and 
 | Scribe | Scribe (2022 and 2024), Scribe 3 and Scribe Colorsoft (finger touch) |
 | Colorsoft | First-generation Colorsoft, standard and Signature Edition |
 
-## Android
-
-The experimental Android app requires Android 9 or later and a 64-bit ARM runtime.

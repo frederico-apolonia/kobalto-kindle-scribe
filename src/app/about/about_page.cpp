@@ -89,10 +89,6 @@ QString buildPlatform()
     return QStringLiteral("Nickel");
 #elif defined(KOBALT_KINDLE)
     return QStringLiteral("Kindle");
-#elif defined(KOBALT_POCKETBOOK)
-    return QStringLiteral("PocketBook");
-#elif defined(Q_OS_ANDROID)
-    return QStringLiteral("Android");
 #elif defined(Q_OS_MACOS)
     return QStringLiteral("macOS");
 #elif defined(Q_OS_LINUX)

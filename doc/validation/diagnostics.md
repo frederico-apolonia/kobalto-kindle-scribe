@@ -241,7 +241,7 @@ Native position export and save events include a safe `error_code`; native saves
   - `descriptor-exhaustion` is logged as an error in every build when a call that Kobalt makes runs out of file descriptors (`EMFILE` or `ENFILE`): profile database opens, writes and commits, JSON records, book archives, bundled assets and Nickel's database on Kobo.
   - A KOSync transport failure checks by opening `/dev/null` at that moment, because Qt opens network sockets on its own thread.
   - The event lists the open descriptors of the process: the total, files, sockets, pipes, inotify instances and other kinds, and the five most opened files with their counts.
-  - System files, mod folders such as Kobalt's profile on Kobo and the files directly in Nickel's `.kobo` folder keep their path. Any other file, including store books under `.kobo/kepub` and imported books on Android, is named by its extension only, so book paths and store IDs stay out of the log.
+  - System files, mod folders such as Kobalt's profile on Kobo and the files directly in Nickel's `.kobo` folder keep their path. Any other file, including store books under `.kobo/kepub` is named by its extension only, so book paths and store IDs stay out of the log.
   - On macOS only the total is reported, because its descriptor list has no link targets.
   - `listed` is false when the list could not be read. The event runs at most once a minute and leaves `errno` unchanged.
   - One descriptor is kept in reserve: the listing and the log write each borrow its slot and take it back at once, so the report works and reaches the log when no descriptors are left. It only sees failures in Kobalt's own calls, not in Nickel's.

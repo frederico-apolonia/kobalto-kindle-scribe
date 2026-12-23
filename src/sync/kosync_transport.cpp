@@ -15,9 +15,6 @@
 #include <unistd.h>
 #include <memory>
 #include <utility>
-#ifdef Q_OS_ANDROID
-#  include "platform/api/background_sync.h"
-#endif
 
 namespace kobalt::kosync {
 namespace {
@@ -201,26 +198,6 @@ void Transport::request(const QByteArray &method, const QString &path, const QUr
         done(0, {}, strings::get("kosync.busy"));
         return;
     }
-#ifdef Q_OS_ANDROID
-    // The worker owns its complete GET/PUT exchange. Never block the GUI
-    // thread behind it. Keep this lease through chained response callbacks.
-    if (!platform::beginForegroundSync()) {
-        done(0, {}, strings::get("kosync.busy"));
-        return;
-    }
-    auto lease = std::shared_ptr<bool>(new bool(true), [](bool *held) {
-        if (*held)
-            platform::endForegroundSync();
-        delete held;
-    });
-    done = [lease, callback = std::move(done)](int status, QJsonObject body, QString error) {
-        callback(status, std::move(body), std::move(error));
-        // A finished reply may await deleteLater while Qt is suspended.
-        // Chained requests have already acquired their own lease.
-        if (std::exchange(*lease, false))
-            platform::endForegroundSync();
-    };
-#endif
     networkUse().activity.start();
     requestElapsed_.start();
     requestAttempt(method, path, server, username, key, body, std::move(done),

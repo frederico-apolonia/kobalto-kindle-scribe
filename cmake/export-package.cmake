@@ -4,7 +4,7 @@ function(kobalt_export_package repo package target number variant commit modifie
     if(DEFINED ENV{CI} AND NOT "$ENV{CI}" STREQUAL "" OR NOT EXISTS "${repo}/.git")
         return()
     endif()
-    if(NOT target MATCHES "^(kobo-qt[56]|android-arm64|kindle-universal|pocketbook-universal)$"
+    if(NOT target MATCHES "^(kobo-qt[56]|kindle-universal)$"
        OR NOT number MATCHES "^[1-9][0-9]*$" OR NOT commit MATCHES "^[a-f0-9]+$"
        OR NOT variant MATCHES "^(default|diagnostic|eval|debug|release)$"
        OR NOT modified MATCHES "^(true|false|ON|OFF)$")
@@ -58,13 +58,8 @@ function(kobalt_export_package repo package target number variant commit modifie
         string(APPEND dir "/${variant}")
     endif()
     set(ext zip)
-    if(target STREQUAL "android-arm64")
-        set(ext apk)
-        set(name "Kobalt-${target}-${number}.${ext}")
-    else()
-        string(REGEX REPLACE "^kobo-" "nickel-" archive_target "${target}")
-        set(name "Kobalt-${archive_target}.zip")
-    endif()
+    string(REGEX REPLACE "^kobo-" "nickel-" archive_target "${target}")
+    set(name "Kobalt-${archive_target}.zip")
     file(MAKE_DIRECTORY "${dir}")
     file(LOCK "${dir}/.export.lock" GUARD FUNCTION)
     set(tmp "${dir}/.export.tmp")

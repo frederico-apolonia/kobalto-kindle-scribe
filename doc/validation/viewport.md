@@ -24,14 +24,6 @@ Build `kobalt-alternate-layout-tests`, then run `ctest --preset mac -R '^engine.
 
 `model.touch-rotation` compiles the production Qt5 input adapter against native Qt, without rebuilding the reader. Its device guard rejects the Clara HD, including firmware 4.38.23828, and keeps the correction for the Clara BW and Clara Colour. Unaffected devices keep the native transform in all four orientations. The check does not exercise a physical touch controller.
 
-## Android emulator
-
-Check portrait and landscape with and without a camera cutout. Rotate with Settings and a choice dialog open, then return to portrait. The reader must still fill its canvas in physical pixels after Qt delivers its screen-size events. Compare the Library and reader side insets after you close a book.
-
-On Android 9 or 10, open Type Tester through the document picker. The loading screen must give way to a rendered page and log `Kobalt frame ready`. Turn a page, return to the Library with Back, and reopen the book. Repeat in landscape and at a tablet size. Legacy fullscreen flags must not retain stable system-bar insets while the opening handoff waits for hidden bars. Check a current Android version too.
-
-On Android 11 or newer, enable three-button navigation and cold-start Kobalt with Type Tester already in the Library. Open the book. After `Kobalt frame ready`, check the `statusBars` and `navigationBars` sources separately in `adb shell dumpsys window displays`. Both must stay hidden after the loading screen is freed. Change brightness with a left-edge swipe and check both bars again. Return to the Library with Back and verify both bars are visible. Reopen the book and verify the saved brightness returns with both bars hidden. To check the time limit for bars that stay visible, put Kobalt in split-screen with another app and open a book. The book must open within about 1.5 seconds after its first page is ready, and `adb logcat` must show `Kobalt system bars still visible; opening with current geometry`. The text must stay clear of the visible bars.
-
 ## Limits
 
-These controlled checks do not establish physical Kobo or Android behavior, device latency, storage behavior or e-ink refresh quality.
+These controlled checks do not establish physical Kobo behavior, device latency, storage behavior or e-ink refresh quality.

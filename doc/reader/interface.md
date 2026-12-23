@@ -3,7 +3,7 @@
 The reader centers the arrow in the return button. It aligns the caption using 75% of the font’s cap height and 25% of its x-height. Back and Library share the same baseline.
 
 - The arrow and title share a pressed state, with a 6-point gap between the visible arrow and text and a divider after the label.
-  - On Kobo, Tolino and PocketBook, the top left button follows Show Kobalt Library, including for a book opened directly from the device. When enabled, Library closes the book and opens the shelf. When disabled, Back closes the book on Kobo and Tolino. On PocketBook, Back saves the page and backgrounds the live reader.
+  - On Kobo and Tolino, the top left button follows Show Kobalt Library, including for a book opened directly from the device. When enabled, Library closes the book and opens the shelf. When disabled, Back closes the book on Kobo and Tolino.
 
 - In the light theme, list rows draw their secondary lines in black, as their titles: the words and definitions in My Words, chapter page numbers, bookmark excerpts, sizes, licences and folder paths. A lighter grey is dithered on e-ink. The dark theme keeps a softer secondary ink.
 
@@ -70,7 +70,7 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 - On Kobo Qt5 and Qt6 builds, the reading menu's status strip shows a Bluetooth icon beside the battery while Bluetooth is powered on.
   - The Bluetooth icon is at full strength while a device, such as a page turner, is connected, and dimmed while none is. On Kindle it appears only while a device is connected. A Wi-Fi indicator appears beside Bluetooth while Wi-Fi is on. While connected it shows the reported signal quality, or full signal before the first report. Without a network it shows full signal, dimmed.
   - Both indicators are hidden while Settings is open, because the Settings heading shows both radios.
-  - Radio and signal changes use Nickel notifications. Bluetooth device changes use the signals of the Bluetooth service that Nickel uses. Neither scans or polls. Both indicators are hidden while the reading controls are closed. Nickel controls both radios. Android and desktop do not show these indicators.
+  - Radio and signal changes use Nickel notifications. Bluetooth device changes use the signals of the Bluetooth service that Nickel uses. Neither scans or polls. Both indicators are hidden while the reading controls are closed. Nickel controls both radios. Desktop does not show these indicators.
 
 - When Kobo reports a battery change, the menu, visible reading strips and open header and footer previews show the new level and charging state. Plugging or unplugging the reader updates the charging icon even when the percentage stays the same.
 
@@ -85,7 +85,7 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 - The interface is designed for 300 ppi screens, such as the Clara and Libra, and scales to the screen's density, so controls and text have the same physical size on every device.
   - Kobalt reads the density from the device name that the firmware exports in `PRODUCT`, as Kobo's own display plugin does: 212 ppi for the Nia and Aura, 227 for the Elipsa models and 265 for the Aura HD and H2O.
   - For an unknown device it uses the density that Qt reports, and otherwise 300. It logs the result as a `ui-density` event. Thin control borders and dividers use two pixels at 300 ppi and one pixel at the Nia's 212 ppi.
-  - Heavy panel separators keep their own thickness. The Light panel marks brightness at 10% intervals while retaining 1% adjustment. Hardware warmth uses evenly spaced 10% stops for both dragging and the step buttons. Kobalt converts those percentages to Nickel's native temperature range. Android software warmth uses 1% adjustment.
+  - Heavy panel separators keep their own thickness. The Light panel marks brightness at 10% intervals while retaining 1% adjustment. Hardware warmth uses evenly spaced 10% stops for both dragging and the step buttons. Kobalt converts those percentages to Nickel's native temperature range.
   - Native rounding is accepted and the controls retain their size during adjustment.
 
 ## Loading screen
@@ -97,7 +97,7 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 ## Screen sizes and orientation
 
 - A screen whose short edge is under 3.4 inches uses the phone form factor, measured from native pixels and reader density.
-  - Phones and the BOOX Palma (2.75 inches) use it; the six-inch Kobo Clara (3.57 inches) does not. Detection is independent of orientation and decides defaults such as the Phone header and footer preset. The arrangement follows the current orientation instead.
+  - Phones use it; the six-inch Kobo Clara (3.57 inches) does not. Detection is independent of orientation and decides defaults such as the Phone header and footer preset. The arrangement follows the current orientation instead.
   - A window narrower than 3.4 inches shows bottom navigation icons without labels.
   - Sliders and segmented choices put their captions above the controls when a side caption would leave too little width; a slider's value then sits on the caption line, at the right.
   - A window shorter than 3.4 inches keeps both menu bars. Unless the menu uses two rows for Recent books, the clock and battery appear between the exit action and the actions on the right.
@@ -106,7 +106,6 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 - Hosts can report a safe area: a band at the top or bottom that a camera cutout or system bar covers, and the radius of rounded screen corners.
   - The page paper fills the bands and the text starts inside them. The menu puts its status line in a top band at least as tall as the status line, and starts below a shorter one.
   - Full-screen views such as Search and Acknowledgments, and a dictionary sheet at the top, start below the band. Header and footer text moves in from the sides until it clears a rounded corner. Side cutouts stay outside the reader, as margins.
-  - On Android, the Library and reader both reserve the larger reported side inset on both sides.
 
 - Reader panels and the top and bottom menu toolbars use the full screen width in both portrait and landscape.
 
@@ -118,7 +117,7 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 
 - In Hybrid, opening the reading menu requests the whole-book layout at the next quiet moment. This request respects the [Hybrid engine pagination](settings.md) wait after a layout change. The top status row hides the hourglass during the wait and while Text or Layout is open. It shows the hourglass next to the clock during the count. A cached book has a two-second delay before the hourglass can appear. When the count finishes, the usual reading time returns if the session is over five minutes and the message is enabled.
 - The [Recent books](library.md#recent-books) button sits beside the return button when the controls fit in one row. On narrow screens and when the controls need more room, the first row shows the return button and battery level. This layout hides the clock. The status bar shows reading time only when the full message fits. The second row gives equal space to Recent books, Search, Highlight, Bookmarks, Settings and any extra actions. If manual sync is available, its button sits between Recent books and Search.
-- After five minutes of reading, the top menu shows whole minutes for the current session by default. In System > Nitpicks > Reading time in status bar, choose Today to count time across all books since local midnight or Off to hide the message. Hiding Stats also hides the message. By default, opening the reading menu or Settings pauses the count. Turn off Ignore inactive reading time in Nitpicks to include that time. Returning to the reading page resumes it. On Kobo and PocketBook, this count includes kernel standby while the reading page remains visible. Putting the reader to sleep or hiding the reading window pauses the count. Closing the book or entering USB storage mode resets it. Unplugging a charging cable keeps the session running.
+- After five minutes of reading, the top menu shows whole minutes for the current session by default. In System > Nitpicks > Reading time in status bar, choose Today to count time across all books since local midnight or Off to hide the message. Hiding Stats also hides the message. By default, opening the reading menu or Settings pauses the count. Turn off Ignore inactive reading time in Nitpicks to include that time. Returning to the reading page resumes it. On Kobo, this count includes kernel standby while the reading page remains visible. Putting the reader to sleep or hiding the reading window pauses the count. Closing the book or entering USB storage mode resets it. Unplugging a charging cable keeps the session running.
 
 ## Battery benchmark
 
@@ -223,7 +222,7 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 - The combined chapter and page field keeps the page count visible when its title is too long. Only the chapter title ends with an ellipsis. If no title fits beside the count, the field shows the count alone.
 
 - Time left uses the same estimate as Stats.
-  - On Kobo, it uses Nickel's reading pace as soon as source word counts are ready. Android and desktop use saved word-based reading history. They show a rough estimate with `≈` while history is limited.
+  - On Kobo, it uses Nickel's reading pace as soon as source word counts are ready. Desktop uses saved word-based reading history. It shows a rough estimate with `≈` while history is limited.
 - The Battery fields stay empty in Fill window on Mac; device previews show a full battery. The time always shows. Battery percentage only uses the strip’s normal text size and shows no icon, including while charging.
   - An unavailable battery level leaves this field empty. With an icon, the percentage matches the battery icon’s visible height and is centered beside it. Both scale with the selected strip size. Changing the percentage does not change its font size.
 
@@ -308,7 +307,6 @@ The reader centers the arrow in the return button. It aligns the caption using 7
 - On the desktop development app, keyboard characters use the larger IBM Plex Sans interface face. The `123` key opens numbers and punctuation. Its label changes to `ABC` to return to letters.
 
 - Kobo uses Nickel’s built-in keyboard for text entry, including its numbers, symbols and language layouts.
-- Android uses its native system keyboard.
 - The desktop development app uses Kobalt’s widget keyboard.
   - Kobalt’s keyboard follows the current light or dark theme and provides letters, numbers, symbols, Shift, Space and Backspace. Keys have rounded corners and thicker outlines.
   - Shift and Backspace use symbols. On the `123` page, every row fills the keyboard width. The ten-key rows have wider keys than the punctuation row.

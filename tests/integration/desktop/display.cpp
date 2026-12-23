@@ -256,7 +256,7 @@ void DesktopTests::abandonedReload()
 }
 
 // Checks that closing the reader lets the host capture visible text before the widget hides, with one notification.
-void DesktopTests::booxRetirementFrame()
+void DesktopTests::retirementFrame()
 {
 
     QTemporaryDir directory;
@@ -319,15 +319,15 @@ void DesktopTests::booxRetirementFrame()
     QVERIFY(ink > 100);
 }
 
-// Checks that each BOOX menu dismissal requests one cleanup frame, kept until a submission is accepted.
-void DesktopTests::booxMenuDismissalRefresh_data()
+// Checks that each menu dismissal requests one screen cleanup.
+void DesktopTests::menuDismissalRefresh_data()
 {
     QTest::addColumn<bool>("dark");
     QTest::newRow("light") << false;
     QTest::newRow("dark") << true;
 }
 
-void DesktopTests::booxMenuDismissalRefresh()
+void DesktopTests::menuDismissalRefresh()
 {
     QFETCH(bool, dark);
     Fixture fixture(dark);
@@ -340,38 +340,16 @@ void DesktopTests::booxMenuDismissalRefresh()
     QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 10000);
     QTRY_VERIFY(!fixture.state().value("busy").toBool());
     auto *reader = fixture.window.readerWindow();
-    auto *canvas = fixture.window.findChild<QGraphicsView *>();
-    QVERIFY(reader && canvas);
-    const QRegion damage(QRect(0, 0, 100, 100));
-    android::takeRefreshFrame(reader, canvas->viewport(), damage);
+    QVERIFY(reader);
+    platform::takeScreenCleanup(reader);
     for (int cycle = 0; cycle < 3; ++cycle) {
         QVERIFY(fixture.press("readingPage"));
         QTRY_VERIFY(fixture.visible("readingMenuControlsTop"));
-        const auto opening = android::takeRefreshFrame(reader, canvas->viewport(), damage);
-        QCOMPARE(opening.clean, dark);
+        QCOMPARE(platform::takeScreenCleanup(reader), dark);
         QVERIFY(fixture.press("readingPage"));
         QTRY_VERIFY(!fixture.visible("readingMenuControlsTop"));
         QTRY_VERIFY(platform::screenCleanupPending(reader));
-        // An unavailable Android surface must retain the cleanup request.
-        bool rejectedClean = false;
-        QVERIFY(!android::prepareRefreshFrame(reader, canvas->viewport(), damage,
-                                              [&](const auto &frame) {
-                                                  rejectedClean = frame.clean;
-                                                  return false;
-                                              }));
-        QVERIFY(rejectedClean);
-        QVERIFY(platform::screenCleanupPending(reader));
-        android::BooxFrameQueue queue;
-        int cleanFrames = 0;
-        QVERIFY(android::prepareRefreshFrame(
-                reader, canvas->viewport(), damage, [&](const auto &frame) {
-                    return queue.prepare(frame, [&](const auto &submitted) {
-                        cleanFrames += submitted.clean;
-                        return true;
-                    });
-                }));
-        QCOMPARE(cleanFrames, 1);
-        QVERIFY(!queue.pending());
-        QVERIFY(!android::takeRefreshFrame(reader, canvas->viewport(), damage).clean);
+        QVERIFY(platform::takeScreenCleanup(reader));
+        QVERIFY(!platform::takeScreenCleanup(reader));
     }
 }

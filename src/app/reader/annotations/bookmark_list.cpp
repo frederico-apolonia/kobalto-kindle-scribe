@@ -211,8 +211,6 @@ void BookmarkList::showPinHelp()
     placePin();
 #if defined(KOBALT_CONFIG_DIR)
     const auto location = strings::get("bookmarks.custom_help_kobo");
-#elif defined(Q_OS_ANDROID)
-    const auto location = strings::get("bookmarks.custom_help_android");
 #else
     const auto location = strings::get("bookmarks.custom_help_desktop").arg(customPinDirectory);
 #endif

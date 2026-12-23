@@ -34,14 +34,10 @@ endif()
 if(CMAKE_TOOLCHAIN_FILE)
     list(APPEND common "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
 endif()
-if(ANDROID)
-    list(APPEND common "-DANDROID_ABI=${ANDROID_ABI}" "-DANDROID_PLATFORM=${ANDROID_PLATFORM}"
-        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON "-DANDROID_NDK=${ANDROID_NDK}")
-endif()
 set(pkgconfig "${prefix}/lib/pkgconfig")
 if(KOBALT_QT_MAJOR EQUAL 5)
     string(APPEND pkgconfig ":${CMAKE_SYSROOT}/usr/lib/pkgconfig")
-elseif(KOBALT_QT_MAJOR EQUAL 6 AND NOT ANDROID)
+elseif(KOBALT_QT_MAJOR EQUAL 6)
     string(APPEND pkgconfig ":/usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig")
 endif()
 set(environment --unset=PKG_CONFIG_SYSROOT_DIR "PKG_CONFIG_PATH=${pkgconfig}" "PKG_CONFIG_LIBDIR=${pkgconfig}")
@@ -97,11 +93,7 @@ set(host)
         # Explicit CFLAGS suppress Autoconf's default -O2. Keep that optimization
         # before caller flags so an intentional override still takes precedence.
         set(cflags "-fPIC -O2 ${CMAKE_C_FLAGS}")
-        if(ANDROID)
-            set(host --host=aarch64-linux-android)
-            string(APPEND cc " --target=${CMAKE_C_COMPILER_TARGET}")
-            string(APPEND cflags " --sysroot=${CMAKE_SYSROOT}")
-        elseif(CMAKE_CROSSCOMPILING)
+        if(CMAKE_CROSSCOMPILING)
             set(host --host=arm-linux-gnueabihf)
             if(CMAKE_SYSROOT)
                 string(APPEND cflags " --sysroot=${CMAKE_SYSROOT}")
@@ -142,30 +134,21 @@ endforeach()
 set(svg_patches "${koreader-base_source}/thirdparty/lunasvg")
 kobalt_source(lunasvg PATCHES "${svg_patches}/cmake_tweaks.patch" "${svg_patches}/extended.patch"
     "${svg_patches}/pkgconfig.patch" "${CMAKE_CURRENT_SOURCE_DIR}/patches/lunasvg-resource-limits.patch")
-# Android builds pinned libpng. The Mac reuses libpng from its Qt SDK and Kobo
+# The Mac reuses libpng from its Qt SDK and Kobo
 # from its prepared SDK, so Kobo keeps the same libpng ABI as Qt; cache.cmake
 # finds those. Qt itself is never configured here.
-if(ANDROID)
-    kobalt_source(libpng)
-    kobalt_library(libpng ARCHIVE libpng16.a OPTIONS -DPNG_SHARED=OFF -DPNG_STATIC=ON
-        -DPNG_TESTS=OFF -DPNG_TOOLS=OFF)
-    set(png "${prefix}/lib/libpng16.a")
-    set(png_include "${prefix}/include")
-    set(png_dependency dep-libpng)
-else()
-    set(png "${KOBALT_PNG_LIBRARY}")
-    set(png_include "${KOBALT_PNG_INCLUDE}")
-    file(MAKE_DIRECTORY "${prefix}/lib/pkgconfig")
-    file(CONFIGURE OUTPUT "${prefix}/lib/pkgconfig/libpng.pc" CONTENT
-        "Name: libpng\nDescription: libpng from the SDK\nVersion: ${KOBALT_PNG_VERSION}\nLibs: ${png} -lz\nCflags: -I${png_include}\n" @ONLY)
-endif()
+set(png "${KOBALT_PNG_LIBRARY}")
+set(png_include "${KOBALT_PNG_INCLUDE}")
+file(MAKE_DIRECTORY "${prefix}/lib/pkgconfig")
+file(CONFIGURE OUTPUT "${prefix}/lib/pkgconfig/libpng.pc" CONTENT
+    "Name: libpng\nDescription: libpng from the SDK\nVersion: ${KOBALT_PNG_VERSION}\nLibs: ${png} -lz\nCflags: -I${png_include}\n" @ONLY)
 file(CONFIGURE OUTPUT "${prefix}/lib/pkgconfig/zlib.pc" CONTENT "Name: zlib\nDescription: SDK zlib\nVersion: 1\nLibs: -lz\n" @ONLY)
 kobalt_library(brotli ARCHIVE libbrotlidec.a OPTIONS -DBROTLI_BUILD_TOOLS=OFF)
 kobalt_library(libwebp ARCHIVE libwebpdecoder.a OPTIONS -DWEBP_BUILD_ANIM_UTILS=OFF
     -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF
     -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF
     -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF)
-kobalt_library(freetype ARCHIVE libfreetype.a DEPENDS dep-brotli ${png_dependency} OPTIONS -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BZIP2=ON
+kobalt_library(freetype ARCHIVE libfreetype.a DEPENDS dep-brotli OPTIONS -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BZIP2=ON
     -DFT_REQUIRE_BROTLI=ON "-DBROTLIDEC_LIBRARIES=${prefix}/lib/libbrotlidec.a" "-DBROTLIDEC_INCLUDE_DIRS=${prefix}/include" -DFT_DISABLE_HVF=ON -DFT_DISABLE_PNG=OFF "-DPNG_LIBRARY=${png}" "-DPNG_PNG_INCLUDE_DIR=${png_include}")
 kobalt_library(harfbuzz ARCHIVE libharfbuzz.a DEPENDS dep-freetype OPTIONS -DHB_BUILD_UTILS=OFF
     -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF -DHB_HAVE_FREETYPE=ON)
@@ -177,26 +160,3 @@ kobalt_library(xxhash ARCHIVE libxxhash.a SUFFIX /cmake_unofficial OPTIONS -DXXH
 kobalt_library(libunibreak AUTOTOOLS ARCHIVE libunibreak.a)
 kobalt_library(md4c ARCHIVE libmd4c-html.a OPTIONS -DBUILD_MD2HTML_EXECUTABLE=OFF)
 kobalt_library(lunasvg ARCHIVE liblunasvg.a OPTIONS "-DXTENDED_DIR=${svg_patches}/xtended" -DLUNASVG_BUILD_EXAMPLES=OFF)
-if(ANDROID)
-    kobalt_source(openssl PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/patches/openssl-android-libraries.patch")
-    find_program(PERL_EXECUTABLE perl REQUIRED)
-    get_filename_component(ndk_bin "${CMAKE_C_COMPILER}" DIRECTORY)
-    set(openssl "${output}/openssl")
-    ExternalProject_Add(dep-openssl SOURCE_DIR "${openssl_source}" BINARY_DIR "${openssl}" PREFIX "${openssl}/steps"
-        DOWNLOAD_COMMAND "" UPDATE_COMMAND ""
-        CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env "ANDROID_NDK_ROOT=${ANDROID_NDK}"
-            "PATH=${ndk_bin}:$ENV{PATH}" "${PERL_EXECUTABLE}" <SOURCE_DIR>/Configure android-arm64
-            shared no-tests no-apps -U__ANDROID_API__ -D__ANDROID_API__=28
-            -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384
-        BUILD_COMMAND "${CMAKE_COMMAND}" -E env "PATH=${ndk_bin}:$ENV{PATH}"
-            "${MAKE_EXECUTABLE}" -j "${KOBALT_DEPENDENCY_JOBS}" build_generated
-        COMMAND "${CMAKE_COMMAND}" -E env "PATH=${ndk_bin}:$ENV{PATH}"
-            "${MAKE_EXECUTABLE}" -j "${KOBALT_DEPENDENCY_JOBS}" SHLIB_VERSION_NUMBER= libcrypto_3.so libssl_3.so
-        INSTALL_COMMAND "${CMAKE_COMMAND}" -E true
-        BUILD_BYPRODUCTS "${openssl}/libcrypto_3.so" "${openssl}/libssl_3.so")
-    kobalt_source(hiddenapibypass)
-    file(SHA256 "${hiddenapibypass_source}/classes.jar" jar_hash)
-    if(NOT jar_hash STREQUAL "021973912a8f481b84308aec519b6bb7f93ff4a82e90d494cbc658288c7b6e2f")
-        message(FATAL_ERROR "AndroidHiddenApiBypass classes.jar checksum mismatch")
-    endif()
-endif()

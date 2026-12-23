@@ -86,13 +86,12 @@ Kobo lock screens use the percentage shown in Stats.
   - Jumps and layout changes report no words for pace training.
 - On firmware 4, Kobalt accepts either the current reading-session functions or the older pair without a reader-state argument. It requires a complete pair with the same calling convention.
 
-
 - Without manual or publisher-declared boundaries, Stats shows figures for the whole volume.
   - When either boundary is set, Stats uses the saved scope (Main text by default) and shows a books icon. Tap the books icon beside chart zoom to choose **Book stats for**.
   - The Book cell updates its pages left, percentage, estimated time left and word total when you select a scope. **Main text** counts the active range, including its last chapter. Its time estimate uses the remaining words in that range. **Whole volume** counts all the text in the publication.
   - The choice applies across books. Both show a total for the selected range, including words already read.
 
-- Stats uses the same word counter on Kobo, Android and the desktop testing app.
+- Stats uses the same word counter on Kobo and the desktop testing app.
   - It shows the current chapter with its contents position and page, a chart of chapter lengths, the word totals of the current chapter and the book below the chart, the pages and time left in the chapter and book, and the active minutes and page turns in the current reading session.
     - Forward and backward turns count when the new page reaches the screen. The time and turns use the same session boundary as the reading menu.
   - Letter and number runs form words across inline markup. One internal apostrophe or hyphen joins a run. Combining marks and format characters do not split it. Han and kana letters count individually; Thai and other scripts have no dictionary segmentation.
@@ -119,7 +118,7 @@ Kobo lock screens use the percentage shown in Stats.
 
 ## Reading history
 
-- Android, desktop and Kobo save reading intervals in Kobalt’s profile database.
+- Desktop and Kobo save reading intervals in Kobalt’s profile database.
   - Opening a usable reading page starts an interval. Backgrounding the app, hiding the reader or closing a book ends it. Returning starts another interval. With Ignore inactive reading time enabled (the default), Kobalt excludes time in the reading menu and Settings, including standby with a menu open. Returning to the page resumes the same local counter. Nickel keeps its usual session timing for Kobo books it opens.
   - Reading without a page turn still counts. Intervals stay in memory and save in the background with the routine activity batch.
   - The batch runs on the first activity five minutes after the last successful save, or one minute after it at 5% battery or less while not charging. Opening Activity saves at once. Pausing and sleep also save the interval.
@@ -169,7 +168,7 @@ Activity's four sections are cells in the top bar, beside the close cell.
 - Covers come from the book files.
   - Only the books on the shown page of Books load, one at a time on a worker thread, and their small thumbnails stay in a disposable cache in the previews folder.
   - A book whose file has no cover Kobalt can read, such as a protected store book, shows the first letter of its title instead.
-  - A book whose file is no longer on the device, or that has no file path, such as an Android document-provider book, shows a plain cover without a letter.
+  - A book whose file is no longer on the device, or that has no file path, shows a plain cover without a letter.
 
 - A day counts as a reading day from one minute of reading.
   - A session counts from two minutes; a shorter one, such as opening a book to look something up, adds its time to the day but is not listed or counted. Streaks count consecutive reading days.

@@ -16,7 +16,6 @@ if(NOT test_font_hash STREQUAL "8064db0a8d839ae41296252291acb8e4deffab64dddfb554
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${test_variable_font}")
 set_property(SOURCE
-    "${KOBALT_ROOT}/src/hosts/android/assets.cpp"
     "${KOBALT_ROOT}/src/hosts/kobo/common/crash_reports.cpp"
     "${KOBALT_ROOT}/src/hosts/kobo/common/home_sleep_screen.cpp"
     "${KOBALT_ROOT}/src/hosts/kobo/common/native_lifecycle.cpp"
@@ -44,7 +43,7 @@ add_custom_target(kobalt-tests DEPENDS kobalt-desktop-tests kobalt-eval-compare)
 
 include("${CMAKE_CURRENT_LIST_DIR}/integration/platform.cmake")
 
-add_custom_target(kobalt-fast-tests DEPENDS kobalt-desktop-tests kobalt-eval-compare kobalt-android-library-tests)
+add_custom_target(kobalt-fast-tests DEPENDS kobalt-desktop-tests kobalt-eval-compare)
 
 include("${CMAKE_CURRENT_LIST_DIR}/integration/lifecycle/tests.cmake")
 

@@ -242,42 +242,6 @@ void ReaderLifecycleTests::sleepPrivateBookRetainsNeutralFrameWhenHandoffFails()
     QTRY_VERIFY(host.window()->readyForPresentation());
 }
 
-void ReaderLifecycleTests::sleepPocketBookKeepsFirmwareArtwork()
-{
-    const auto paths = testPaths();
-    QJsonObject preferences;
-    sleep::setDesign(preferences, sleep::Design::Cover);
-    QVERIFY(storage::writePreferences(paths.preferences(), preferences));
-    ReaderFixture host(paths, testFonts, testPlaceholder);
-    CloseHost cleanup{ host };
-    host.configureServices = [](ReaderHostServices &services) {
-        services.hardware.brand = ReaderBrand::PocketBook;
-        services.display.presentation = [](QWidget *) {
-            return std::make_unique<test::HostPresentation>();
-        };
-    };
-    QSignalSpy opened(&host, &ReaderFixture::opened);
-    host.open(coverBook, nativeSize);
-    QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 30000);
-    Canvas canvas(host.window(), nativeSize);
-    canvas.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&canvas));
-    QTRY_VERIFY(host.window()->readyForPresentation());
-    host.book()->setHideBookOnSleepScreen(true);
-    QVERIFY(host.window()->powerScreenSnapshot().image.isNull());
-    host.window()->sleepReader(true);
-    QVERIFY(!host.window()->findChild<QLabel *>("privateSleepFrame"));
-    host.window()->wakeReader();
-    QTRY_VERIFY(host.window()->readyForPresentation());
-    QVERIFY(clickAt(canvas, QPoint(nativeSize.width() / 2, nativeSize.height() / 2)));
-    QVERIFY(click(canvas, host.window()->findChild<QPushButton *>("readingMenuSettings")));
-    QVERIFY(click(canvas, host.window()->findChild<QPushButton *>("settingsSystem")));
-    for (const auto *name : { "settingsSleepScreen", "settingsHideBookOnSleepScreen" }) {
-        const auto *row = host.window()->findChild<QWidget *>(name);
-        QVERIFY(!row || !row->isVisible());
-    }
-}
-
 void ReaderLifecycleTests::sleepPrivateBookOverridesEveryDesign_data()
 {
     QTest::addColumn<QString>("design");

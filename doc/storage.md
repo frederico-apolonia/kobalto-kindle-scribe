@@ -61,4 +61,4 @@ Read only the file for the area you change.
 | [Annotations and words](storage/annotations.md) | Bookmarks, pins, custom pin SVGs, highlights, notes, saved words, annotation exports |
 | [Database and recovery](storage/database.md) | `kobalt.sqlite`, the profile connection, durability, backups, reading sessions, migration, `backups/` recovery |
 | [Disposable caches](storage/caches.md) | Blaze parsed books, rendering policy, layout snapshots, sleep backdrops, preset previews, retired caches |
-| [Sync and Android storage](storage/sync-and-android.md) | `kosync.json`, Android preferences, resource folders, deferred KOSync |
+| [Sync storage](storage/sync.md) | `kosync.json` |

@@ -102,10 +102,6 @@ CI does not run the sanitizer checks. Run them when you evaluate a release candi
   - CTest does not build tests automatically.
   - A failed test prints its assertion and captured output. CTest keeps the latest run in `build/desktop-mac/Testing/Temporary/LastTest.log`.
 
-## PocketBook
-
-See [PocketBook validation](validation/pocketbook.md) for per-model firmware results, package checksums, stock-reader handoff tests and the physical Era Lite checklist.
-
 ## Kindle
 
 - Use the [Kindle build commands](building.md#kindle) for native headless testing and stock-runtime package verification.
@@ -129,7 +125,7 @@ Verify touch, panel refresh, sleep and wake, and return to the stock interface o
 
 On a Mac, `bash tools/ci/validate.sh` runs `mac`, `linux-extra` and `kobo`. The `mac` lane records the full native suite. The `linux-extra` lane builds the Linux tests in the pinned image and runs the host, storage, engine and timing checks selected in `tests/areas.cmake`. The `kobo` lane checks both Kobo SDKs. To skip the SDKs, use `bash tools/ci/validate.sh mac linux-extra`.
 
-The paired run enables all data variants on both systems. It compares the full CTest inventories in `build/validate/` after both lanes pass. Test names, commands, arguments and properties must match after accounting for the build and tool paths. Linux must also run `platform.screensaver-loader` and `platform.pocketbook-instance-lock`. Both tests use Linux system calls. If a registration differs, check both inventories. A shared registration can still exercise different code on each system. Include tests of platform-specific paths in the Linux selection.
+The paired run enables all data variants on both systems. It compares the full CTest inventories in `build/validate/` after both lanes pass. Test names, commands, arguments and properties must match after accounting for the build and tool paths. Linux must also run `platform.screensaver-loader`. That test uses Linux system calls. If a registration differs, check both inventories. A shared registration can still exercise different code on each system. Include tests of platform-specific paths in the Linux selection.
 
 Use `bash tools/ci/validate.sh mac linux` for both full suites, or `bash tools/ci/validate.sh linux` for Linux alone. Linux hosts default to `linux` and `kobo`. CI keeps its full Linux suite and sharding. Each lane writes its log to `build/validate/<lane>.log`. The run fails if a lane or the comparison fails.
 
@@ -152,7 +148,7 @@ Each test has one area label in addition to its group and lane labels. An area r
 | [Performance and evaluation](validation/evaluation.md) | `evaluation` | Performance timings, release-evaluation tools, the evaluation lock, scenario steps and the measured Mac loop |
 | [Reader chrome](validation/chrome.md) | `chrome` | Header, footer, status strip, clock, time remaining and the return header |
 | [Brightness](validation/brightness.md) | `brightness` | Light gestures, light feedback and the Light panel |
-| [Display refresh](validation/display.md) | `display` | Page animations, refresh regions, paint batching and BOOX frame transport |
+| [Display refresh](validation/display.md) | `display` | Page animations, refresh regions, paint batching |
 | [Viewport and orientation](validation/viewport.md) | `viewport` | Rotation, orientation handoff, viewport changes, alternate layouts and safe areas |
 | [Library](validation/library.md) | `library` | Onboarding, folders, covers, list and grid layouts and finished books |
 | [Input](validation/input.md) | `input` | Gestures, holds, press feedback, page buttons, navigation, word selection and the restored input and paint checks |
@@ -245,7 +241,7 @@ cmake -DPRESET=mac -P cmake/validation-record.cmake
   - Normal allowed-wait events report operations lasting at least 50 ms, with their reason and duration. Detailed mode reports all measured waits.
 
 - Known waits and reads marked with `AllowBlocking`.
-  - The Android and desktop Library still reads book progress and prepares an opening on the main thread, also while a book is open. Adding a book also writes its Library thumbnail on the main thread. Its save timer queues the index on the profile writer. An explicit save or closing the Library waits for the write to finish.
+  - The desktop Library still reads book progress and prepares an opening on the main thread, also while a book is open. Adding a book also writes its Library thumbnail on the main thread. Its save timer queues the index on the profile writer. An explicit save or closing the Library waits for the write to finish.
   - The reader queues the opening checkpoint after first paint. The host must not repeat it synchronously.
   - On Kobo, opening attempts only a native status update under the loading view, before input is enabled. It does not save or read back position, percentage or estimates, and it does not retry. Firmware 4.46.23836 and 6.0.279225 status-update disassembly leaves `DateLastRead` untouched. Full native progress writes remain at lifecycle boundaries.
   - KOSync sign-in and account settings wait for their write, so the caller can undo the change when the write fails.
@@ -271,7 +267,7 @@ The reader also names these lifecycle scopes explicitly:
 - `wifi-off at sleep`: the reader is hidden for sleep, or wake has not shown it yet. The Wi-Fi power saver's `turnWifiOff()`, or `WirelessManager::off()` for Wi-Fi that a cancelled or finished KOSync sync turned on, waits for `killall dhcpcd` on firmware 4.46.23836 or four child processes on firmware 6.0.279225.
 - `wifi-off while closing`: the reader is closing and takes no input. `WirelessManager::off()` turns off Wi-Fi that a cancelled or finished KOSync sync turned on.
 - `radio switch`: the user turned Wi-Fi or Bluetooth on or off in the Connections sheet, which covers the reader. Nickel's switches wait for child processes on the main thread, as `turnWifiOff()` does above. The wait is recorded as a `wifi-switch` or `bluetooth-switch` `main-thread-wait`.
-- `application quits`: Qt has ended the event loop, so no input can arrive. The engine interrupts idle layout at its next checkpoint and joins the worker. The shared profile waits for queued writes and closes. Mac and Android leave this way, and so does Nickel when it quits rather than powers off. `model.main-thread` quits an application while a screen still counts as taking input and checks that the close is not reported and the record survives.
+- `application quits`: Qt has ended the event loop, so no input can arrive. The engine interrupts idle layout at its next checkpoint and joins the worker. The shared profile waits for queued writes and closes. Mac leaves this way, and so does Nickel when it quits rather than powers off. `model.main-thread` quits an application while a screen still counts as taking input and checks that the close is not reported and the record survives.
 - After a confirmed desktop reset, `desktop profile reset` allows the app to remove the profile after the event loop has ended and the reader window has closed.
 - `final native progress before storage handoff`: On ordinary reader exit, USB handoff or shutdown, the reader stops accepting input and waits for its local checkpoint. Nickel's interface-thread API then saves native progress and finishes the reading session.
 
@@ -420,4 +416,4 @@ Passing tests are evidence for the listed cases. The table records gaps so that 
 
 Basic missing-file, cancel/open and reopen checks already run through the actual desktop controller; their old test-host copies are not restored. The old scroll-only test canvas is replaced by the production graphics canvas. Other frontlight-specific navigation rows remain with platform adapter work. The selected paint-region, annotation-frame, font-source, orientation and literary checks now run in the groups above. Broader platform and corpus coverage remains deferred.
 
-Deliberately excluded: duplicate opening/reopening workflows, the retired scroll-only canvas and Python tooling tests, exhaustive cosmetic permutations, and the word-count benchmark. Linux framebuffer animation submission, remaining Nickel adapter behavior, Android/BOOX-specific checks and broader multilingual behavioral assertions remain separate work. No Mac SDK shims are added for Linux framebuffer APIs. Public firmware compatibility checks remain deferred.
+Deliberately excluded: duplicate opening/reopening workflows, the retired scroll-only canvas and Python tooling tests, exhaustive cosmetic permutations, and the word-count benchmark. Linux framebuffer animation submission, remaining Nickel adapter behavior, broader multilingual behavioral assertions remain separate work. No Mac SDK shims are added for Linux framebuffer APIs. Public firmware compatibility checks remain deferred.

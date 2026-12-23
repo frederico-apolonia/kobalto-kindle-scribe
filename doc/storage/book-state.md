@@ -4,7 +4,7 @@ Each book has one record in `kobalt.sqlite`: `book_state(identity, format, revis
 
 - The `book` and `fingerprint` fields identify the publication.
 - The record stores the canonical reading position, book-specific text preferences, dictionary choices and native progress reconciliation fields.
-- The Android and desktop libraries read main-text progress from `percent`, regardless of the scope selected for Stats.
+- The desktop Library reads main-text progress from `percent`, regardless of the scope selected for Stats.
 - Global layout preferences stay in the [reader settings file](settings.md).
 - Bookmarks and annotations live in their own tables, not in this record.
 - Legacy JSON book state uses a host prefix, the SHA-256 of the UTF-8 book identity and `.json`. Its `schema` is 1. Profile preparation imports these files; see [Database and recovery](database.md#profile-migration-and-cleanup).
@@ -17,10 +17,6 @@ Each book has one record in `kobalt.sqlite`: `book_state(identity, format, revis
 - A changed checkpoint keeps extra fields of the supported record loaded at opening and replaces the fields the reader owns. It keeps the dictionary choice already in storage, even if the snapshot was taken before a later choice was saved. Changing a dictionary choice updates only its field in an existing record. Clearing the choice removes the field. A native unread reset is the exception: the reader's record replaces the stored one, so the choice comes from the reader's record.
 - Display and session values are not saved: chapter titles, page counts, current and next page numbers, the resolved display font, cached-page counts, Fast source-word counts, estimated bookmark and highlight page labels, and the loaded slice start. The next save removes them from older records. Diagnostic snapshots still include them.
 - Older annotations without a chapter label get a display label from their position. The record is not rewritten.
-
-On PocketBook, the native progress field records the stock profile, book path, position and timestamp observed at opening or after the last successful publication. After the firmware commits a change, the profile writer updates the saved baseline and tells the live reader to use it for later checkpoints. A different stock position or a changed position timestamp triggers an exact passage lookup on the next open. An unchanged stock checkpoint leaves Kobalt at its saved position.
-
-Kobalt updates the PocketBook Home row only if it matches the snapshot from opening or the last successful write. It reads the new snapshot in the same transaction and keeps it only after the commit succeeds. If the EPUB location cannot be encoded exactly, Kobalt keeps the stock position and its timestamp.
 
 ## Mark as unread and reopening
 

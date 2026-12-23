@@ -201,9 +201,7 @@ jobs:
                   'tools/ci/diagnostics.sh') ||
               startsWith(matrix.target, 'kindle') &&
                 hashFiles('cmake/targets/kindle.cmake', 'cmake/reader_device.cmake',
-                  'cmake/kindle/build*.sh', 'cmake/kindle/target.sh') ||
-                hashFiles('cmake/targets/pocketbook.cmake', 'cmake/reader_device.cmake',
-                  'cmake/pocketbook/build*.sh') }}
+                  'cmake/kindle/build*.sh', 'cmake/kindle/target.sh') }}
       - uses: ./.github/actions/compiler-cache
         with:
           target: ${{ matrix.target }}
@@ -244,16 +242,6 @@ jobs:
         target: [kindle, kindle-softfp]
     steps: *reader-steps
 
-  build-pocketbook:
-    needs: validation
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [pocketbook, pocketbook-armhf]
-    steps: *reader-steps
-
   package-kindle:
     needs: [validation, build-kindle]
     runs-on: ubuntu-24.04
@@ -277,101 +265,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: kobalt-${{ env.TARGET }}
-          path: build/release/*
-          if-no-files-found: error
-          compression-level: 0
-
-  package-pocketbook:
-    needs: [validation, build-pocketbook]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    env:
-      TARGET: pocketbook
-    steps: *universal-steps
-
-  build-android:
-    needs: validation
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    outputs:
-      digest: ${{ steps.unsigned.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Cache compiled dependencies
-        uses: actions/cache@v5
-        with:
-          path: build/dependency-cache
-          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-android-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/dependencies.cmake', 'src/model/CMakeLists.txt', 'src/support/CMakeLists.txt', 'src/settings/CMakeLists.txt', 'cmake/targets/android.cmake', 'cmake/sdk-image.sh', 'dependencies/**/*', 'cmake/shared-inputs.cmake', 'tools/ci/build.sh', 'cmake/android/build.sh') }}
-      - name: Cache Gradle packages
-        uses: actions/cache@v5
-        with:
-          path: |
-            build/gradle/caches
-            build/gradle/wrapper
-          key: gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/targets/android.cmake', 'cmake/sdk-image.sh', 'src/hosts/android/**/*.gradle*', 'src/hosts/android/**/gradle.properties*') }}
-          restore-keys: gradle-v1-${{ runner.os }}-${{ runner.arch }}-
-      - uses: ./.github/actions/compiler-cache
-        with:
-          target: android
-      - name: Build unsigned release APK and run unit tests
-        id: unsigned
-        env:
-          KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-          KOBALT_ANDROID_UPDATE_API_URL: ${{ vars.KOBALT_ANDROID_UPDATE_API_URL }}
-        run: |
-          bash tools/ci/build.sh android --unsigned
-          CCACHE_DIR="$PWD/build/compiler-cache" build/ci-bin/ccache --show-stats
-          echo "digest=$(sha256sum build/unsigned.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: unsigned-android
-          path: build/unsigned.apk
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  sign-android:
-    needs: [validation, native-tests, build-android]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: unsigned-android
-          path: build
-      - name: Verify the tested APK before signing
-        env:
-          DIGEST: ${{ needs.build-android.outputs.digest }}
-        run: echo "$DIGEST  build/unsigned.apk" | sha256sum -c -
-      - name: Decode release keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          test -n "$KEYSTORE_BASE64" || { echo 'Missing ANDROID_KEYSTORE_BASE64'; exit 1; }
-          umask 077
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/kobalt-release.keystore"
-      - name: Sign and verify release APK
-        env:
-          KOBALT_RELEASE_VERSION: ${{ needs.validation.outputs.version }}
-          KOBALT_ANDROID_KEYSTORE: ${{ runner.temp }}/kobalt-release.keystore
-          KOBALT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KOBALT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KOBALT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          KOBALT_ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
-        run: bash tools/ci/build.sh android --assemble
-      - name: Remove keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/kobalt-release.keystore"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: kobalt-android
           path: build/release/*
           if-no-files-found: error
           compression-level: 0
@@ -408,7 +301,7 @@ jobs:
           compression-level: 0
 
   release-draft:
-    needs: [validation, native-tests, build-kobo, package-kindle, package-pocketbook, sign-android, archive-source]
+    needs: [validation, native-tests, build-kobo, package-kindle, archive-source]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     permissions:
