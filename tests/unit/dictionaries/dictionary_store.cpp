@@ -96,6 +96,57 @@ void checkStarDict3(const QString &directory)
             "Prefer the compressed body when both forms exist");
 }
 
+// An invalid index is scanned once, not at every opening, until a file changes.
+void checkRejectedPreparation(const QString &directory)
+{
+    require(QDir().mkpath(directory), "make rejected dictionary folder");
+    const auto prefix = directory + "/words";
+    const QByteArray definition("<p>definition</p>");
+    const auto write = [&](const QList<QByteArray> &words) {
+        QByteArray index;
+        for (const auto &word : words) {
+            index += word;
+            index += '\0';
+            be32(index, 0);
+            be32(index, definition.size());
+        }
+        save(prefix + ".idx", index);
+        save(prefix + ".dict", definition);
+        save(prefix + ".ifo",
+             "StarDict's dict ifo file\nversion=2.4.2\nwordcount="
+                     + QByteArray::number(words.size()) + "\nidxfilesize="
+                     + QByteArray::number(index.size()) + "\nsametypesequence=h\n");
+    };
+    // Preparation asks once per dictionary and once per index entry.
+    int polls = 0;
+    const auto prepare = [&](int cancelAfter = 1000) {
+        polls = 0;
+        FolderDictionaries::prepare(directory, [&] { return ++polls > cancelAfter; });
+        return polls;
+    };
+    const auto available = [&] { return FolderDictionaries(directory).choices().size(); };
+
+    write({ "bee", "ant" });
+    require(prepare() > 1 && available() == 0, "Unsorted index accepted");
+    require(prepare() == 1, "A rejected dictionary was scanned again");
+    write({ "ant", "beetle" });
+    require(prepare() > 1 && available() == 1, "A corrected dictionary was not retried");
+
+    write({ "ant", "bee", "cat" });
+    prepare(2);
+    require(available() == 0, "Cancelled preparation published a dictionary");
+    require(prepare() > 1 && available() == 1, "Cancellation was recorded as a failure");
+
+    // The derived index cannot be written. The files are fine, so try again.
+    write({ "ant", "bee", "cat", "dog" });
+    require(QFile::remove(prefix + ".idx.kobalt") && QDir().mkpath(prefix + ".idx.kobalt"),
+            "Block the derived index");
+    prepare();
+    require(available() == 0, "Published a dictionary without its derived index");
+    require(QDir().rmdir(prefix + ".idx.kobalt"), "Unblock the derived index");
+    require(prepare() > 1 && available() == 1, "A failed write was recorded as a failure");
+}
+
 void checkDictzip(const QString &directory, const QByteArray &body)
 {
     require(QDir().mkpath(directory), "make dictzip fixture directory");
@@ -590,6 +641,7 @@ int main(int argc, char **argv)
             second("<p>\xd9\x83\xd8\xaa\xd8\xa7\xd8\xa8</p>");
     checkDictzip(temp.path() + "/dictzip-validation", first + second);
     checkStarDict3(temp.path() + "/stardict3");
+    checkRejectedPreparation(temp.path() + "/rejected");
     {
         const auto folder = temp.path() + "/phrase";
         const QByteArray definition("<p>A frozen dessert.</p>");
