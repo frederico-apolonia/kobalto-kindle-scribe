@@ -2,7 +2,7 @@
 
 Kobalt uses code and assets from the projects below. Thank you to their authors and contributors, especially the KOReader community for its work on CREngine and the renderer extensions.
 
-This list covers the Kobo, Android and macOS reader builds, adapted source, bundled assets and development tools. Some dependencies apply only to one platform. Full license texts and copyright notices are kept in [assets/notices](../assets/notices/). The reader also shows these notices in Settings → About → Acknowledgments.
+This list covers the Kindle, Kobo and macOS reader builds, adapted source, bundled assets and development tools. Some dependencies apply only to one platform. Full license texts and copyright notices are kept in [assets/notices](../assets/notices/). The reader also shows these notices in Settings → About → Acknowledgments.
 
 ## Reader dependencies
 
@@ -10,9 +10,8 @@ This list covers the Kobo, Android and macOS reader builds, adapted source, bund
 | --- | --- | --- | --- |
 | [CREngine, KOReader fork](https://github.com/koreader/crengine) | Vadim Lopatin, original Cool Reader author, and the KOReader contributors. | Blaze is Kobalt’s hard fork of this library. It inherits EPUB parsing, layout, rendering, MathML and default book styles. | [CREngine](../assets/notices/CREngine-GPL-2) |
 | [KOReader-base](https://github.com/koreader/koreader-base) | The KOReader contributors. | LunaSVG extensions for SVG text and images. | [AGPL](../assets/notices/AGPL-3) |
-| [Qt](https://www.qt.io/) | The Qt Company and the Qt contributors. | Interface controls, graphics, networking, sensors and database access. Kobo builds use the device's Qt libraries. Android bundles Qt 6.11.3. | [LGPL](../assets/notices/Qt-LGPL-3), [GPL](../assets/notices/Qt-GPL-3), [Android third-party notices](../assets/notices/Qt-Android-Third-Party) |
-| [LLVM C++ runtime](https://libcxx.llvm.org/) | The LLVM Project contributors. | Android NDK 27.2.12479018 supplies libc++, libc++abi and libunwind. | [Apache License 2.0 with LLVM exceptions and legacy notices](../assets/notices/Android-Cxx-Runtime) |
-| [SQLite](https://www.sqlite.org/) | The SQLite authors and contributors. | Persistent reading data, bookmarks, annotations and the standalone library. Android's Qt plugin includes SQLite 3.54.0. Other targets use the device or SDK library. | [Public-domain dedication](../assets/notices/SQLite) |
+| [Qt](https://www.qt.io/) | The Qt Company and the Qt contributors. | Interface controls, graphics, networking, sensors and database access. Kobo builds use the device's Qt libraries. Kindle packages bundle Qt. | [LGPL](../assets/notices/Qt-LGPL-3), [GPL](../assets/notices/Qt-GPL-3) |
+| [SQLite](https://www.sqlite.org/) | The SQLite authors and contributors. | Persistent reading data, bookmarks, annotations and the standalone library. Targets use the device or SDK library. | [Public-domain dedication](../assets/notices/SQLite) |
 | [HarfBuzz](https://github.com/harfbuzz/harfbuzz) | David Turner, Werner Lemberg, Behdad Esfahbod, Ebrahim Byagowi and contributors. Microsoft supplies the Universal Shaping Engine data. | Text shaping. | [HarfBuzz](../assets/notices/HarfBuzz), [Microsoft](../assets/notices/HarfBuzz-Microsoft) |
 | [FreeType](https://freetype.org/) | David Turner, Robert Wilhelm, Werner Lemberg and the FreeType contributors. | Font rasterization and outline emboldening, using bundled FreeType 2.15.0. Portions of this software are copyright © 2026 The FreeType Project. All rights reserved. | [FreeType](../assets/notices/FreeType) |
 | [FriBidi](https://github.com/fribidi/fribidi) | Dov Grobgeld, original author; Behdad Esfahbod, Roozbeh Pournader, Khaled Hosny and contributors. | Unicode bidirectional text, using bundled FriBidi 1.0.18. | [FriBidi](../assets/notices/FriBidi-LGPL-2.1) |
@@ -22,14 +21,13 @@ This list covers the Kobo, Android and macOS reader builds, adapted source, bund
 | [libwebp](https://github.com/webmproject/libwebp) | The WebM Project authors. | WebP image decoding. | [BSD license](../assets/notices/libwebp) |
 | [Brotli](https://github.com/google/brotli) | The Brotli authors. | WOFF2 font decompression for FreeType. | [MIT license](../assets/notices/brotli) |
 | [libjpeg-turbo](https://libjpeg-turbo.org/) | Miyasaka Masaru, D. R. Commander, Viktor Szathmáry and contributors; Thomas G. Lane, Guido Vollbeding and the Independent JPEG Group for the original JPEG code. | JPEG decoding. This software is based in part on the work of the Independent JPEG Group. | [libjpeg-turbo](../assets/notices/libjpeg-turbo), [Independent JPEG Group](../assets/notices/Independent-JPEG-Group) |
-| [libpng](http://www.libpng.org/pub/png/libpng.html) | Guy Eric Schalnat and Group 42; Andreas Dilger, Glenn Randers-Pehrson, Cosmin Truta and the PNG Reference Library contributors. | PNG decoding. Android bundles libpng 1.6.59; other targets use the device or SDK library. | [libpng](../assets/notices/libpng) |
+| [libpng](http://www.libpng.org/pub/png/libpng.html) | Guy Eric Schalnat and Group 42; Andreas Dilger, Glenn Randers-Pehrson, Cosmin Truta and the PNG Reference Library contributors. | PNG decoding. Targets use the device or SDK library. | [libpng](../assets/notices/libpng) |
 | [zlib](https://zlib.net/) | Jean-loup Gailly and Mark Adler. | Compression and EPUB archive support. | [zlib](../assets/notices/zlib) |
 | [xxHash](https://github.com/Cyan4973/xxHash) | Yann Collet and contributors. | Fast hashing. | [xxHash](../assets/notices/xxHash) |
-| [OpenSSL](https://openssl-library.org/) | The OpenSSL Project authors and contributors. | HTTPS dictionary downloads in Android builds. | [OpenSSL](../assets/notices/OpenSSL) |
+| [OpenSSL](https://openssl-library.org/) | The OpenSSL Project authors and contributors. | HTTPS connections in Kindle builds. | [OpenSSL](../assets/notices/OpenSSL) |
 
-Application dependency revisions and checksums are recorded in [dependencies/manifest.json](../dependencies/manifest.json). Prepared Qt SDK source pins and patches are maintained in [kobuild](https://github.com/nicoverbruggen/kobuild). The release source bundle includes the exact Android Qtbase and QtSensors archives pinned in [dependencies/release-sources.json](../dependencies/release-sources.json). [dependencies/android-runtime.json](../dependencies/android-runtime.json) records the audited SDK, APK library inventory, Qt revisions, LLVM runtime source and build recipe, and notice checksums. CI rejects a changed SDK or native library inventory until these records are reviewed.
+Application dependency revisions and checksums are recorded in [dependencies/manifest.json](../dependencies/manifest.json). Prepared Qt SDK source pins and patches are maintained in [kobuild](https://github.com/nicoverbruggen/kobuild).
 
-The Android Qt notices include the upstream copyrights and license texts from the matching SDK's SPDX dependency inventory. The module inventory also covers code conditional on other platforms; those credits do not mean every listed component runs on Android. Qt's source archive expands its Git revision marker and omits Git export metadata files. The compiled source files match the SDK's source inventory. The imported CREngine source and Qt source archives retain their upstream notices.
 
 Kobalt's independent footnote matcher follows the popup detection rules developed by the [KOReader contributors](https://github.com/koreader/koreader/blob/892034c96ef6c4f8606809133d16bb604f8853c1/frontend/apps/reader/modules/readerlink.lua#L1411) and implemented in [KOReader-base](https://github.com/koreader/koreader-base/blob/51bc7096973bc8eab5f2fd6ca3ae9a0227c8905e/cre.cpp). Nico Verbruggen maintains the Kobalt implementation.
 
@@ -109,10 +107,9 @@ The [font manifests](../assets/fonts/) and [icon manifest](../assets/icons/phosp
 
 ## Build tools
 
-[NickelTC](https://github.com/pgaskin/NickelTC), by Patrick Gaskin and contributors, supplies the firmware 4 Qt5 SDK used by Kobalt's toolchain. The Qt6 SDK uses the official Qt sources with the Kobo and OpenEmbedded changes credited above. The published [kobuild](https://github.com/nicoverbruggen/kobuild) images, maintained by Nico Verbruggen, provide the Kobo and Android SDKs.
+[NickelTC](https://github.com/pgaskin/NickelTC), by Patrick Gaskin and contributors, supplies the firmware 4 Qt5 SDK used by Kobalt's toolchain. The Qt6 SDK uses the official Qt sources with the Kobo and OpenEmbedded changes credited above. The published [kobuild](https://github.com/nicoverbruggen/kobuild) images, maintained by Nico Verbruggen, provide the Kobo and Kindle SDKs.
 
-The builds also use CMake, Ninja, GNU Make, GCC or Clang, GNU Binutils, pkg-config, Docker or Podman, QEMU user-mode emulation and the Android SDK and NDK. These are development tools, rather than libraries bundled into the Kobalt reader package.
+The builds also use CMake, Ninja, GNU Make, GCC or Clang, GNU Binutils, pkg-config, Docker or Podman, QEMU user-mode emulation. These are development tools, rather than libraries bundled into the Kobalt reader package.
 
 The [in-app acknowledgments](../assets/acknowledgments.json), dependency manifests and license notices are the source records for this document.
 
-Android BOOX support uses [AndroidHiddenApiBypass 4.3](https://github.com/LSPosed/AndroidHiddenApiBypass) by the LSPosed contributors, under the Apache License 2.0. Kobalt uses its own BOOX adapter and does not bundle the Onyx SDK.

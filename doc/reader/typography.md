@@ -107,7 +107,6 @@ New books start with the text style of the last book read.
 - The reading picker also shows a saved international typeface under Supplemental Fonts (International) while it is selected for the book or set as the default.
 
 - On Kindle, see [Use and exit](../kindle-install.md#use-and-exit) for the folders Kobalt scans for custom fonts.
-- On PocketBook, copy fonts into `system/fonts/` or `applications/kobalt/profile/fonts/` on the USB drive. Both folders appear under Sideloaded Fonts.
 - Turn on Show sideloaded fonts first in System > Nitpicks to move Sideloaded Fonts ahead of Recommended Fonts in every picker.
 
 - Recommended Fonts includes Amaron.
@@ -276,7 +275,7 @@ New books start with the text style of the last book read.
 - Text controls save the font, size, weight, optical size, line spacing, alignment and hyphenation per book.
   - Layout controls save margins, header and footer choices, and the reading orientation on Kobo and Kindle globally. These choices apply to existing and new books and persist across launches. An existing global choice takes precedence over an old book-specific choice.
   - Before migration, the last text-style snapshot supplies the current margins. If no global header/footer or orientation choice exists, the first opened book supplies its old choice. Margins are stored in 300 ppi units and converted to the current screen density.
-  - The advanced text options in Settings remain global. Android continues to follow system rotation.
+  - The advanced text options in Settings remain global.
 
 - Page layout has horizontal and vertical margin sliders. Each slider changes both margins in its pair together. The plus and minus buttons change the margin by 3 units. Dragging stops every 12 units and at the maximum.
   - Both sliders show about ten intervals. Each margin ranges from zero to one quarter of the screen’s shorter edge, rounded down to a multiple of 3 units. Rotating the reader keeps the same value and limit. If copied settings exceed the limit, Kobalt saves the smaller value when you open a book.
@@ -294,8 +293,6 @@ New books start with the text style of the last book read.
   - The shared sensor has no immediate polling API, and its cached reading can predate sleep.
 - Closing the book returns rotation to Kobo before Home repaints. An active native sensor receives the latest valid awake reading immediately, so Home follows the held orientation without another movement. Without an active native sensor, or when closing asleep, the opening orientation is restored.
 - Enabling Both uses the latest sensor reading received by the reader. Existing portrait or landscape preferences become the matching lock, and saved Auto becomes Both. Devices without a sensor keep the four manual orientation choices.
-
-- On Android, choose a font folder in Library > More > Resource Folders. The fonts become available when you next open a book. See [Android resource folders](android.md#resource-folders) for formats and refresh behavior.
 
 ## Figures and captions
 

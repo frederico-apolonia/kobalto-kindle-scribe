@@ -28,7 +28,6 @@ public:
         QString coverPath;
         bool preferEmbedded = false;
         QStringList overlays, wallpapers;
-        bool allowPrivate = true;
     };
 
     struct Callbacks

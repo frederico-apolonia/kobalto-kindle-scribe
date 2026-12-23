@@ -1879,17 +1879,11 @@ ui::ChoiceModal *SettingsPanel::automaticOpeningConfirmation()
     // reader, so ask first.
     return confirmation(
             automaticOpeningDialog, "settingsAutomaticBookOpeningConfirmation",
-            { strings::get(inputs.brand == ReaderBrand::PocketBook
-                                   ? "pocketbook.default_reader_off_description"
-                                   : "settings.automatic_book_opening_off_description"),
-              strings::get(inputs.brand == ReaderBrand::PocketBook
-                                   ? "pocketbook.default_reader_off_title"
-                                   : "settings.automatic_book_opening_off_title"),
+            { strings::get("settings.automatic_book_opening_off_description"),
+              strings::get("settings.automatic_book_opening_off_title"),
               {} },
             { strings::get("common.cancel"), "settingsKeepAutomaticBookOpening" },
-            { strings::get(inputs.brand == ReaderBrand::PocketBook
-                                   ? "pocketbook.default_reader_off"
-                                   : "settings.automatic_book_opening_off"),
+            { strings::get("settings.automatic_book_opening_off"),
               "settingsConfirmAutomaticBookOpeningOff" },
             [this] { dismissAutomaticOpeningConfirmation(); },
             [this] {

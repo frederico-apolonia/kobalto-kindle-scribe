@@ -126,7 +126,6 @@ private slots:
     void sleepPrivatePreviewsHideBookPixels();
     void sleepPrivateBookCloseSavesAnonymousDesign();
     void sleepPrivateBookRetainsNeutralFrameWhenHandoffFails();
-    void sleepPocketBookKeepsFirmwareArtwork();
     void sleepPrivateBookOverridesEveryDesign_data();
     void sleepPrivateBookOverridesEveryDesign();
     void sleepRandomStatusUntilWake_data();

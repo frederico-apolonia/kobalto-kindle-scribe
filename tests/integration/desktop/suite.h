@@ -234,8 +234,6 @@ private slots:
     void settingsOpeningCover();
     void settingsRendering_data();
     void settingsRendering();
-    void settingsAndroidBrightness_data();
-    void settingsAndroidBrightness();
     void settingsAutomaticOpening();
     void dictionarySafeArea();
     void dictionaryAppearance_data();
@@ -365,9 +363,9 @@ private slots:
     void readerReadingClock();
     void readerHistorySourceKeys_data();
     void readerHistorySourceKeys();
-    void booxRetirementFrame();
-    void booxMenuDismissalRefresh_data();
-    void booxMenuDismissalRefresh();
+    void retirementFrame();
+    void menuDismissalRefresh_data();
+    void menuDismissalRefresh();
     void annotationDefaultView_data();
     void annotationDefaultView();
     void bookmarkReturn_data();
@@ -405,8 +403,6 @@ private slots:
     void annotationPageEnd();
     void annotationPageEndVertical_data();
     void annotationPageEndVertical();
-    void androidBrightness_data();
-    void androidBrightness();
     void resourceFolders_data();
     void resourceFolders();
     void customPinnedBookmarks_data();
@@ -534,8 +530,6 @@ private slots:
     void otaTrial();
     void libraryAbout_data();
     void libraryAbout();
-    void pocketbookIntegration_data();
-    void pocketbookIntegration();
     void library_data();
     void library();
 };

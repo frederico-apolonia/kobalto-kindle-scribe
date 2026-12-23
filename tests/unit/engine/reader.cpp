@@ -1,5 +1,4 @@
 #include "hosts/kobo/common/engine_positions.h"
-#include "hosts/pocketbook/positions.h"
 #include "reader_inputs.h"
 #include "engine_fixtures.h"
 #include "reader_source_index_probe.h"
@@ -1695,7 +1694,7 @@ static void checkDeferredCjkFont()
     }
 }
 
-// Maps point CFIs to exact passages for PocketBook and Kobo Stack.
+// Maps point CFIs to exact passages for Kobo Stack.
 static void checkEpubCfiPassages()
 {
     kobalt::test::EpubPackage package;
@@ -1713,16 +1712,14 @@ static void checkEpubCfiPassages()
     QString error;
     const auto book = storedEpub(entries);
     require(engine.open(book, { 650, 860 }, {}, &error), qPrintable(error));
-    const auto codec = kobalt::pocketbook::positionCodec();
-    const QString prefix = "pbr:/webkit?##epubcfi(";
+    const auto nickel = kobalt::nickel::positionCodec();
+    const QString prefix = "epubcfi(";
     for (int offset : { 4, 1, 3 }) {
         const auto location = prefix + "/6/4!/4/2[p]/1:" + QString::number(offset) + ')';
-        require(engine.goToPlatform(codec, location, &error), qPrintable(location));
-        require(engine.platformPosition(codec, &error) == location, "PocketBook CFI round trip");
+        require(engine.goToPlatform(nickel, location, &error), qPrintable(location));
     }
-    const auto nickel = kobalt::nickel::positionCodec();
     const QString cfi = "epubcfi(/6/4[chapter-xhtml]!/4/2[p]/1:4)";
-    require(engine.goToPlatform(codec, "pbr:/webkit?##" + cfi, &error), "Fixture CFI");
+    require(engine.goToPlatform(nickel, cfi, &error), "Fixture CFI");
     const auto exact = engine.position();
     for (const auto &location : { cfi, "chapter.xhtml^^" + cfi }) {
         require(engine.goToFraction(0), "Cannot reset the CFI fixture");
@@ -1734,7 +1731,7 @@ static void checkEpubCfiPassages()
     const auto stack = kobalt::nickel::positionCodec(true);
     require(engine.platformPosition(stack, &error) == "chapter.xhtml^^" + cfi,
             "An unchanged Stack passage must keep its original CFI");
-    require(engine.goToPlatform(codec, prefix + "/6/4!/4/2[p]/1:1)", &error),
+    require(engine.goToPlatform(nickel, prefix + "/6/4!/4/2[p]/1:1)", &error),
             "Move to another passage");
     const auto moved = engine.position();
     const auto exported = engine.platformPosition(stack, &error);
@@ -1751,7 +1748,7 @@ static void checkEpubCfiPassages()
     require(engine.goToPlatform(nickel, "epubcfi(/6/4!/4/2[p]/1)", &error),
             "Kobo Stack text location without an offset did not resolve");
     const auto textStart = engine.position();
-    require(engine.goToPlatform(codec, prefix + "/6/4!/4/2[p]/1:0)", &error)
+    require(engine.goToPlatform(nickel, prefix + "/6/4!/4/2[p]/1:0)", &error)
                     && engine.position() == textStart,
             "An omitted Kobo Stack text offset should select the start of the text");
     require(engine.goToPlatform(nickel, "chapter.xhtml^^epubcfi(/6/4!/4/4)", &error),
@@ -1772,8 +1769,9 @@ static void checkEpubCfiPassages()
     for (const auto *invalid :
          { "/6/4!/4/2[p]/1:2)", "/6/4!/4/2[q]/1:3)", "/6/4!/4/2/1:100)", "/6/4!/4/4/1:0,1,2)",
            "/6/6!/4/2/1)", "/4/2!/4/2/1)", "/6/4!/4/99)", "/6/4!/4/99999999999)" }) {
-        require(!engine.goToPlatform(codec, prefix + invalid, &error) && engine.position() == saved,
-                "Unreliable PocketBook passage changed the local position");
+        require(!engine.goToPlatform(nickel, prefix + invalid, &error)
+                        && engine.position() == saved,
+                "Unreliable CFI passage changed the local position");
     }
 }
 

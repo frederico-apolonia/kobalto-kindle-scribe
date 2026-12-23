@@ -46,7 +46,7 @@
 
 ### Custom pin icons
 
-- Custom SVG icons are user files in `custom-pins/` in the profile directory on Kobo and desktop. Android uses its working copy of the chosen folder; see [Android resource folders](sync-and-android.md#android-resource-folders).
+- Custom SVG icons are user files in `custom-pins/` in the profile directory on Kobo and desktop.
 - A file name starts with a letter or digit, uses only letters, digits, `_` and `-`, and ends in `.svg`. It is at most 48 characters. Other `.svg` files are reported as failed.
 - An icon ID is `custom:` and the exact file name, including `.svg`. Built-in IDs do not change.
 - Renaming or removing the file keeps the saved ID, name and position. The shortcut shows a pin. The editor shows a selected question-mark cell with the missing file name.
@@ -89,7 +89,7 @@ My Words stores dictionary lookups in the `saved_words` table.
 - Lists read the word keys, sort fields and labels. List rows fetch definitions and context for the visible page. The large-word grid fetches the selected word when it opens.
 - There is no foreign key to annotations or the Library, so removing a book keeps its words.
 - Reads and writes run in order on the profile writer. Results come back through the owner's event queue, so a lookup never waits for storage.
-- The Android and desktop Library find a word's book by source key, then by title and content fingerprint. The fingerprint check reads only the archive directory. A local file must match the saved fingerprint. An Android document matches by key alone.
+- The desktop Library finds a word's book by source key, then by title and content fingerprint. The fingerprint check reads only the archive directory. A local file must match the saved fingerprint.
 - The JSON backend has no saved words and hides the setting.
 
 ## Annotation exports
@@ -107,5 +107,5 @@ Exports are ZIP files for reading outside Kobalt. They are not backups and canno
 - Export fetches complete records in one revision-checked request, including notes. It waits for the location lookup. Unresolved passages sort after resolved ones, in saved order.
 - The suggested name is the sanitized title, the first 16 hex characters of the SHA-256 book identity, and `-markdown.zip` or `-html.zip`.
 - Kobo writes to `/mnt/onboard/Kobalt/Annotations/` and displays the path relative to the USB drive root. An existing file needs a separate Replace approval, checked again before writing.
-- Mac and Android use the native save picker, with overwrite confirmation. Cancelling writes nothing.
-- Local files are written with `QSaveFile`. Android `content:` files are written with `QFile`. Whether that replace is atomic depends on the document provider.
+- Mac uses the native save picker, with overwrite confirmation. Cancelling writes nothing.
+- Local files are written with `QSaveFile`.

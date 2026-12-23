@@ -11,9 +11,6 @@
 #include <QUuid>
 #include <atomic>
 #include <utility>
-#ifdef Q_OS_ANDROID
-#  include "platform/api/background_sync.h"
-#endif
 
 namespace kobalt::kosync {
 namespace {
@@ -168,15 +165,6 @@ QString Client::serverSystemLabel() const
 
 QDateTime Client::lastSync() const
 {
-#ifdef Q_OS_ANDROID
-    const QString identity =
-            server() + QChar(0) + username_ + QChar(0) + deviceId_ + QChar(0)
-            + QString::fromLatin1(
-                    QCryptographicHash::hash(key_, QCryptographicHash::Sha256).toHex());
-    const auto stamp = platform::backgroundSyncTimestamp(identity);
-    if (stamp > 0 && (!lastSync_.isValid() || stamp > lastSync_.toMSecsSinceEpoch()))
-        return QDateTime::fromMSecsSinceEpoch(stamp).toUTC();
-#endif
     return lastSync_;
 }
 

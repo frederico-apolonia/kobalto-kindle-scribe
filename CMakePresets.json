@@ -137,23 +137,6 @@
       }
     },
     {
-      "name": "android",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/android-$env{KOBALT_ANDROID_HOST_ARCH}",
-      "toolchainFile": "$env{QT_ANDROID_ARM64_PATH}/lib/cmake/Qt6/qt.toolchain.cmake",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
-        "ANDROID_ABI": "arm64-v8a",
-        "ANDROID_PLATFORM": "android-28",
-        "ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES": "ON",
-        "QT_HOST_PATH": "$env{QT_HOST_PATH}",
-        "ANDROID_SDK_ROOT": "$env{ANDROID_HOME}",
-        "ANDROID_NDK_ROOT": "$env{ANDROID_NDK_ROOT}",
-        "QT_ANDROID_SDK_BUILD_TOOLS_REVISION": "$env{KOBUILD_ANDROID_BUILD_TOOLS}",
-        "KOBALT_TARGET": "android"
-      }
-    },
-    {
       "name": "kindle",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/kindle",
@@ -174,29 +157,6 @@
         "KOBALT_KINDLE_NATIVE_TESTING": "ON",
         "KOBALT_TARGET": "kindle"
       }
-    },
-    {
-      "name": "pocketbook",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/pocketbook",
-      "toolchainFile": "/opt/pocketbook/qt/lib/cmake/Qt6/qt.toolchain.cmake",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "QT_HOST_PATH": "/sdk/qt-host",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/pocketbook/package",
-        "KOBALT_TARGET": "pocketbook"
-      }
-    },
-    {
-      "name": "pocketbook-armhf",
-      "inherits": "pocketbook",
-      "binaryDir": "${sourceDir}/build/pocketbook-armhf",
-      "toolchainFile": "/opt/pocketbook-rk/toolchain.cmake",
-      "cacheVariables": {
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/pocketbook-armhf/package",
-        "CMAKE_SKIP_RPATH": "ON",
-        "ZLIB_ROOT": "/sdk/runtime"
-      }
     }
   ],
   "buildPresets": [
@@ -205,7 +165,6 @@
       "hidden": true,
       "targets": [
         "kobalt-desktop-tests",
-        "kobalt-android-library-tests",
         "kobalt-reader-ui-tests",
         "kobalt-reader-lifecycle-tests",
         "kobalt-highlight-session-tests",
@@ -416,14 +375,6 @@
       ]
     },
     {
-      "name": "android",
-      "configurePreset": "android",
-      "jobs": 2,
-      "targets": [
-        "apk"
-      ]
-    },
-    {
       "name": "kindle",
       "configurePreset": "kindle",
       "jobs": 2
@@ -432,10 +383,6 @@
       "name": "kindle-native",
       "configurePreset": "kindle-native",
       "jobs": 2
-    },
-    {
-      "name": "pocketbook",
-      "configurePreset": "pocketbook"
     }
   ],
   "testPresets": [

@@ -395,7 +395,6 @@ void Reader::buildSleepController()
     sources.preferEmbedded = services.lifecycle.preferEmbeddedSleepCover;
     sources.overlays = services.lifecycle.sleepOverlayDirectories;
     sources.wallpapers = services.lifecycle.sleepWallpaperDirectories;
-    sources.allowPrivate = services.hardware.brand != ReaderBrand::PocketBook;
     SleepController::Callbacks callbacks;
     callbacks.clockText = [this] { return clockText(); };
     callbacks.registerFont = [this](const QString &face) { registerPickerFonts(face); };

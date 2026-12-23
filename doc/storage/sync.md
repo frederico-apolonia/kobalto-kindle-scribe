@@ -1,4 +1,4 @@
-# Sync and Android storage
+# Sync storage
 
 ## KOSync account
 
@@ -39,31 +39,3 @@ Optional fields survive account edits in both schemas.
 - Sleep writes nothing if no exchange succeeded since the last write. A sync that ends while the device sleeps queues its own write and does not wait.
 - A crash can lose the time. It is informational only.
 - A delayed write keeps newer account settings and never brings back a removed or changed account.
-
-## Android preferences
-
-Android keeps these in private SharedPreferences. They change no book, settings or database version. Android removes them when the app is uninstalled.
-
-- Individual imports use a content hash in `books/`. Reopening the same book reuses its private path across `.epub` and `.epub3` names or across `.md` and `.markdown` names. This keeps progress and annotations. Folder books use a URI hash in `library-cache/`. New copies retain the lower-case file extension so the reader can select the right format. Opening a folder book replaces the previous cached copy.
-- `book-filenames` keeps the source file name of imported and cached books. KOSync `filename` matching uses it instead of the internal hashed name. Books imported before this existed must be imported again. A missing name turns off filename matching for that book only.
-- `screen-brightness` holds an integer `level` from 0 to 100. Missing, invalid or negative values follow the system. Completed gestures, slider changes and Follow system are written on a separate worker. Cancelled gestures are not saved. It controls normal Android brightness, not the BOOX frontlight.
-- `screen-warmth` holds an integer `level` from 0 to 100 for the Android reader tint. Missing or invalid values use 0. Completed gestures and slider changes save on the same worker as brightness.
-
-### Android resource folders
-
-- `user-folders` SharedPreferences hold the chosen document-tree URIs under `dictionaries`, `fonts` and `custom-pins`, each with a `-label` key for its display name. A missing key means no folder.
-- Read access persists through Android's document provider. Clearing a resource folder never removes a Library folder's access.
-- `user-folders/` in app data holds disposable working copies, one folder per kind, apart from downloaded dictionaries and saved data.
-- A worker scan records provider identity, relative names, sizes and dates in `.inventory`. A changed snapshot replaces the folder through `-pending` and `-previous` siblings.
-- A failed read keeps the previous snapshot. An interrupted swap is recovered at the next refresh when the active folder is missing.
-- Dictionary offset indexes and `.ifo.kobalt-ready` markers exist only in these copies. Dictionary IDs are `folder:` and the relative base name.
-- Changing a folder keeps saved choices. Choices that are no longer available use the normal automatic fallback.
-
-### Android deferred KOSync
-
-- WorkManager keeps a small pause snapshot in its private database: the document digest, local position and percentage, optional metadata, the device name, the last remote position and time seen, the last uploaded position, and the account identity and policy.
-- The snapshot holds a SHA-256 of the account key, never the key itself.
-- The worker reads the private `kosync.json` and stops when the credentials or policy changed. A changed `last_sync` alone is allowed.
-- Returning to the app cancels pending work through a generation number in private SharedPreferences.
-- A successful deferred sync stores a time and the acknowledged position in private preferences, per account and document.
-- Each new pause copies that acknowledged position into its job. A retry never uses a later acknowledged position to overwrite newer server progress.

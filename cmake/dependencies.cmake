@@ -1,5 +1,5 @@
 # Include after the product selects its SDK. Both setup functions export
-# paths to the caller, including the Android runtime and generated headers.
+# paths to the caller, including the generated headers.
 include("${KOBALT_ROOT}/dependencies/cache.cmake")
 kobalt_dependencies()
 include("${KOBALT_ROOT}/dependencies/local-engine.cmake")

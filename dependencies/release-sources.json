@@ -18,13 +18,5 @@
   "libron-fonts": {
     "url": "https://github.com/nicoverbruggen/libron/releases/download/v0.33/Libron.zip",
     "sha256": "ba1d39c9446804acf4ddca95fb6b0a1580b92bad65f3a06552429ed53f458ac4"
-  },
-  "qtbase-android": {
-    "url": "https://codeload.github.com/qt/qtbase/tar.gz/138f955f0b5e50e4a6c2ee1e78a2279db52ae9e3",
-    "sha256": "2743e6bb0122277d71b1952343245827ba7313909d5d594f6f86a2ed7dbd8400"
-  },
-  "qtsensors-android": {
-    "url": "https://codeload.github.com/qt/qtsensors/tar.gz/30f06d8b10eb1e5f3d7d592fb2802bebee1ea541",
-    "sha256": "8b7a6d6659f01fed40ebd78e02d15d010bca3940572c628cea4fd27023d148c4"
   }
 }

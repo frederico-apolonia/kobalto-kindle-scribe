@@ -14,9 +14,7 @@ The reader saves global preferences in `reader-settings.json` by default. On pac
 
 Every key below is optional and keeps settings schema 1. Missing or invalid values use the default. Older builds ignore keys they do not know, unless a row says otherwise.
 
-On PocketBook, `pocketbook_standalone_mode` holds Show Kobalt Library. This Boolean defaults to off. It controls whether the Applications tile opens Kobalt's Library. The firmware's EPUB associations are independent.
-
-Kobo and Android store the selected update channel in `update_channel`. Values are `stable`, `beta` and `nightly`. Missing or invalid values use Stable on release candidates and final builds and Beta on other builds. Before v1.0-RC.1, a stored Stable choice uses Beta without changing the saved value. `automatic_update_checks` is `true` when Daily is chosen. A missing value means off. `last_automatic_update_check` holds the local date of the last automatic check, so Kobalt checks at most once a day.
+Kobo stores the selected update channel in `update_channel`. Values are `stable`, `beta` and `nightly`. Missing or invalid values use Stable on release candidates and final builds and Beta on other builds. Before v1.0-RC.1, a stored Stable choice uses Beta without changing the saved value. `automatic_update_checks` is `true` when Daily is chosen. A missing value means off. `last_automatic_update_check` holds the local date of the last automatic check, so Kobalt checks at most once a day.
 
 ## Display, theme and orientation
 
@@ -37,10 +35,10 @@ Kobo and Android store the selected update channel in `update_channel`. Values a
 | `interface_text_size` | `100` to `125` in steps of `5` | platform | Interface text size in percent. Missing uses the platform's size: 125 with Kobo Large Print or a larger system text size, otherwise 100. Applies at once: the reader builds its controls again at the new size. Older builds ignore it and use their own default. |
 | `softer_dividers` | Boolean | `false` | Reduces the contrast of row separators in menus and panels. |
 | `screen_refresh` | `smart`, `1`, `chapter`, `6`, `10`, `20`, `manual` | `smart` | When a page turn flashes the screen. Smart flashes at a chapter start after at least 10 turns. Numbers flash every that many turns. Manually skips scheduled cleanup on page turns. Closing the menu with a tap on the page requests cleanup. |
-| `page_turn_refresh_strength` | `standard`, `strong` | `standard` | On supported MediaTek Kobo displays, Strong uses a whole-screen update in full mode with the normal reading waveform. On supported BOOX devices, it requests GC for the changed reading area. It keeps the selected whole-screen cleanup frequency. |
+| `page_turn_refresh_strength` | `standard`, `strong` | `standard` | On supported MediaTek Kobo displays, Strong uses a whole-screen update in full mode with the normal reading waveform. It keeps the selected whole-screen cleanup frequency. |
 | `show_opening_cover` | Boolean | `true` | False shows the Kobalt logo while a book opens or reopens, also at native-reader handoff. Progress and status messages stay visible. |
 | `page_animations` | Boolean | `false` | Page turn animations on hosts that use the display's own animation. The saved value is the same in both themes. On the older i.MX display backend, dark mode turns animation off at runtime without saving a different value. |
-| `page_turn_animation` | `off`, `sweep` | `off` | Page turn animations on Android devices other than ONYX, which draw the animation in software. The earlier values `curl` and `fade` read as `sweep`. |
+| `page_turn_animation` | `off`, `sweep` | `off` | Page turn animations on hosts that draw them in software (the desktop preview). The earlier values `curl` and `fade` read as `sweep`. |
 | `zen_mode` | Boolean | `false` | Zen Mode: a simpler reading menu. |
 | `zen_stats` | Boolean | `false` | Zen Mode shows its reading stats panel. |
 | `edge_light_gestures` | Boolean | `true` | Swipes along the left edge change brightness and along the right edge change warmth. |
@@ -116,7 +114,7 @@ The text values of a book (`font_face`, `font_pixels`, `line_spacing`, `text_ali
 | `header_footer_percentage_format` | `whole`, `decimal` | `whole` | Decimal shows one decimal place in the header, the footer and their previews. Both count the current page and round down. |
 | `time_remaining_format` | `detailed`, `approximate` | `detailed` | Display only. Applies to the header, the footer and Kobalt sleep screens. Does not change the stored pace or cache identity. |
 | `secondary_page_numbers` | `roman`, `arabic`, `letters`, `prefixed`, `upper_roman` | `upper_roman` | Front matter and back matter each count from the start. |
-| `stats_word_scope` | `main`, `volume` | `main` | Main uses the main-text boundaries for the Book figures in Stats. Volume uses the full publication. The lock screen follows this choice. The Android and desktop libraries show main-text progress from the book’s `percent` field in either mode. |
+| `stats_word_scope` | `main`, `volume` | `main` | Main uses the main-text boundaries for the Book figures in Stats. Volume uses the full publication. The lock screen follows this choice. The desktop Library shows main-text progress from the book’s `percent` field in either mode. |
 | `activity_welcome_seen` | Boolean | `false` | Activity showed its first-opening alert. |
 | `dense_stats_chart` | Boolean | `false` | Written through the profile writer. If the write fails, the graph goes back to the saved mode. |
 

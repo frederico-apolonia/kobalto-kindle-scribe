@@ -77,7 +77,7 @@ Each Kobo build holds its own lock file in `kobalt-load/builds/` while it runs. 
 
 The operating system releases each lock when its process ends, so a crashed run or build leaves no lock behind. A lock file that stays on disk without an owner has no effect. The fast check `build.loadLock` covers the evaluation lock, the wait for a registered build and a stale registration in a scratch lock folder, without Docker or a real evaluation.
 
-Other heavy work does not register, for example native test runs, desktop builds, Android builds and device emulators. Do not start it during a run. Kobo build containers also have a CPU limit; see [Building](building.md#kobo).
+Other heavy work does not register, for example native test runs, desktop builds and device emulators. Do not start it during a run. Kobo build containers also have a CPU limit; see [Building](building.md#kobo).
 
 ## Calibration
 

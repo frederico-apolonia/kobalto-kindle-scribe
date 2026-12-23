@@ -104,7 +104,6 @@ void StartScreen::buildLibrary()
     view->chooseResourceFolder = chooseResourceFolder;
     view->exitApp = libraryExitAction;
     view->exitToHome = exitDestination == Destination::Home;
-    view->openPocketBookIntegration = openPocketBookIntegration;
     view->providerIds = providerIds;
     view->checkForUpdate = updateCheck;
     view->updatePreference = updatePreference;
@@ -228,17 +227,13 @@ void StartScreen::saveUpdatePreference(const QString &key, const QJsonValue &val
             });
 }
 
-void StartScreen::setLibraryExitAction(std::function<void()> action,
-                                       std::function<void()> openIntegration,
-                                       Destination destination)
+void StartScreen::setLibraryExitAction(std::function<void()> action, Destination destination)
 {
     libraryExitAction = std::move(action);
-    openPocketBookIntegration = std::move(openIntegration);
     exitDestination = destination;
     if (view) {
         view->exitApp = libraryExitAction;
         view->exitToHome = exitDestination == Destination::Home;
-        view->openPocketBookIntegration = openPocketBookIntegration;
     }
 }
 

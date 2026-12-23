@@ -6,4 +6,3 @@ constexpr auto kobaltCommit = "@KOBALT_COMMIT@";
 #cmakedefine01 KOBALT_COMMIT_MODIFIED
 // Device targets also define the Qt OS as Linux.
 #cmakedefine KOBALT_KINDLE
-#cmakedefine KOBALT_POCKETBOOK

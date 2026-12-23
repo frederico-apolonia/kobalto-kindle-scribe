@@ -26,7 +26,7 @@ This guide explains how Kobalt works, what it does with your reading data, how i
 Kobalt can sync in two ways:
 
 - **Kobo's own sync** works for books that came through your Kobo account: books from the Kobo store, or from a server that replaces Kobo's, such as BookOrbit or Grimmory. You do not set anything up in Kobalt for this.
-- **KOSync** is for your own books. You sign in to a KOSync server in Kobalt's settings. It works on Kobo, Android and the desktop app.
+- **KOSync** is for your own books. You sign in to a KOSync server in Kobalt's settings. It works on Kobo, Kindle and the desktop app.
 
 - A book uses one of the two, never both.
 

@@ -12,11 +12,9 @@
 
 - Extract the dictionary into the folder for your device. Keep the matching `.ifo`, `.idx` and `.dict` or `.dict.dz` files together. Include the `.syn` file for inflected forms if the dictionary supplies one. You can keep `LICENSE` and `ATTRIBUTION` beside them.
 - Kobalt reads StarDict 2.4.2 and 3.0.0 with HTML definitions (`sametypesequence=h`) and 32-bit offsets. You can omit `idxoffsetbits` or set it to `32`. The `lang` field is optional. If both definition files exist, Kobalt uses `.dict.dz`.
-- On Kobo, Kindle and PocketBook, Kobalt checks subfolders and writes indexes beside the dictionary files. It rebuilds the indexes when a file size or modification time changes. Invalid dictionaries stay out of the selector.
+- On Kobo and Kindle, Kobalt checks subfolders and writes indexes beside the dictionary files. It rebuilds the indexes when a file size or modification time changes. Invalid dictionaries stay out of the selector.
   - On Kobo, use `.adds/kobalt/dictionaries/`. Kobalt checks the files the first time it opens or preloads a book after startup or USB storage access. After a USB transfer, disconnect and open a book. If you change files without USB, restart Nickel.
   - On Kindle, use `kobalt/data/dictionaries/`. Kobalt checks the files when you open a book. You can select a StarDict dictionary alongside [Kindle dictionaries](../kindle-install.md#use-and-exit) and catalogue downloads.
-  - On PocketBook, use `applications/kobalt/profile/dictionaries/`. Kobalt checks the files when you open a book.
-- On Android, select the folder in [Resource Folders](android.md#resource-folders). Kobalt indexes a private copy.
 
 ## Downloaded dictionaries
 
@@ -29,9 +27,9 @@
 
 - Kindle uses the current connection for catalogue downloads, including USB networking. If the download cannot connect or loses its connection while Wi-Fi is offline, choose **Turn on Wi-Fi and download** to retry. If you dismiss the Wi-Fi prompt, a late reply cannot start the download or close a new prompt. Kobalt leaves airplane mode on. If Kobalt turns on Wi-Fi, it leaves it on after the download or cancellation.
 
-- Installed dictionaries work offline. For catalogue downloads, PocketBook opens its Wi-Fi prompt when a connection is needed.
+- Installed dictionaries work offline.
 
-- On desktop, Android, Kindle and PocketBook, open the Lookup tab below Styling in settings to install and remove downloaded dictionaries from one paged list.
+- On desktop and Kindle, open the Lookup tab below Styling in settings to install and remove downloaded dictionaries from one paged list.
   - Dictionaries for the book's language appear first, followed by other languages. Monolingual dictionaries come before translations. Get opens a confirmation with the dictionary name, download size and license. Download starts the transfer; Cancel leaves it uninstalled.
   - The circle beside Stop fills as the dictionary downloads. It starts again for each installation step. **Extracting…** shows progress through the files. **Indexing…** shows progress through the words and inflections. You can stop either step.
   - Section headers have a gray background, and a divider separates the storage footer. Remove asks for confirmation before deleting an installed dictionary. Get becomes available again when deletion finishes. Open readers that use the same dictionary folder pick up installs and removals.

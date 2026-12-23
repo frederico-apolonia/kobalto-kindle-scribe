@@ -30,18 +30,6 @@ void ScreenshotTests::annotationPageEndVertical()
     checkAnnotationPageEndMenu(preset, dark, true);
 }
 
-void ScreenshotTests::androidBrightness_data()
-{
-    screenshotVariants();
-}
-
-void ScreenshotTests::androidBrightness()
-{
-    QFETCH(int, preset);
-    QFETCH(bool, dark);
-    checkAndroidBrightness(preset, dark, true, true);
-}
-
 void ScreenshotTests::resourceFolders_data()
 {
     screenshotVariants();

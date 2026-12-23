@@ -7,7 +7,7 @@ The Mac app uses the same reader controls and renderer as the mobile app.
   - Removing a book from the library never deletes the file. Opening another book saves and closes the current book. The reader's Library button returns to the library.
 
 - The app starts with the six-inch e-reader preview at 300 DPI. The toolbar shows the Kobalt icon on the left, the screen and rendering-resolution pickers in the center and the application version on the right. The picker selects Fill window, 6-inch e-reader, 7-inch e-reader with buttons or 5.8-inch smartphone.
-- The phone is a 720 × 1600 screen at 300 PPI with a camera in a 60-pixel band at the top and rounded corners, drawn over the screen. In landscape the camera side is letterboxed on both sides, as Android does, so the reader is 1480 pixels wide.
+- The phone is a 720 × 1600 screen at 300 PPI with a camera in a 60-pixel band at the top and rounded corners, drawn over the screen. In landscape the camera side is letterboxed on both sides, so the reader is 1480 pixels wide.
 - Fill window changes the reading viewport when you resize the window and keeps controls the same size on standard and Retina displays. Moving the window between monitors or changing the monitor DPI redraws the reader. Text reflows after the resize settles.
 - The 6-inch preset uses a 1072 × 1448 screen and the 7-inch preset uses a 1264 × 1680 screen, both at 300 PPI. These match Clara Colour and Libra Colour screen specifications.
 - Rotate in the toolbar or View > Rotate Device (Command-R) switches any device preview, including the phone, between portrait and landscape. The frame and page buttons rotate with the device, and the book reflows without reopening or losing its reading position. Rotation stays selected when switching between device presets and is unavailable in Fill window.
@@ -35,14 +35,14 @@ The Mac app uses the same reader controls and renderer as the mobile app.
   - Bundled fonts come from the app, so the reader does not depend on macOS font fallback.
 
 - The gear in the toolbar opens Settings.
-- About in Settings and in the Library shows Manage updates. The desktop app has no update source yet: Check for updates now always reports the latest version, and an automatic check never offers an update. The update channel and the automatic-check choice are saved like on Kobo and Android.
+- About in Settings and in the Library shows Manage updates. The desktop app has no update source yet: Check for updates now always reports the latest version, and an automatic check never offers an update. The update channel and the automatic-check choice are saved like on Kobo.
   - Its tabs show an icon above a label, as the bottom tabs do. Defaults appears immediately below Controls, and new-book inheritance and Restore appearance defaults belong there. Fonts follows Defaults and selects generic-family fallbacks.
   - Books uses a stack-of-books icon and contains book-content options. The tab rail is as wide as its widest visible label, so it narrows where Lookup is not shown.
   - Its rows have two extra pixels above and below at 300 PPI and fit the available height. Unsupported hardware options remain visible and explain why they are disabled.
   - Each settings option and list action draws its own bottom divider, including the last row in a tab and the choices in the screen-refresh popup.
   - The refresh choices use equal-height rows with edge-to-edge separators and a top rule; adjacent rows share one separator. Remaining controls keep their normal height, with spare space below them. These preferences persist on the Mac and do not change the screenshot fixture.
 
-- This build is for renderer testing. It has no Nickel library integration, brightness controls or e-ink refresh. Downloaded dictionaries work on desktop and Android. Vertical text uses the same layout engine as the device builds. See [Building on macOS](../building.md#mac).
+- This build is for renderer testing. It has no Nickel library integration, brightness controls or e-ink refresh. Downloaded dictionaries work on desktop. Vertical text uses the same layout engine as the device builds. See [Building on macOS](../building.md#mac).
 
 ## Engine monitor
 

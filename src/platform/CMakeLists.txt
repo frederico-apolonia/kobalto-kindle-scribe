@@ -8,7 +8,7 @@ target_link_libraries(kobalt_platform PUBLIC ${qt_gui} kobalt_model kobalt_suppo
 include("${CMAKE_CURRENT_LIST_DIR}/host_sources.cmake")
 if(KOBALT_TARGET STREQUAL "desktop")
     set(implementations ${kobalt_platform_desktop})
-elseif(KOBALT_TARGET MATCHES "^(kindle|pocketbook|android)$")
+elseif(KOBALT_TARGET STREQUAL "kindle")
     set(implementations ${kobalt_platform_device})
 else()
     set(implementations ${kobalt_platform_kobo})

@@ -52,8 +52,6 @@
 #include "hosts/shared/window_geometry.h"
 #include <QStackedLayout>
 #include <QProgressBar>
-#include "hosts/android/boox_frame_queue.h"
-#include "hosts/android/light.h"
 #include "app/library/library_view.h"
 #include "library/library_store.h"
 #include "library/book_metadata.h"
@@ -81,7 +79,6 @@
 #include "support/screenshot_gallery.h"
 #include "support/hostile_host.h"
 #include "hosts/kobo/common/native_font_scale.h"
-#include "hosts/pocketbook/integration.h"
 #include "support/screenshot_runner.h"
 #include "support/percentage_text.h"
 #include "engine/blaze/adapter/engine_document.h"
@@ -1669,8 +1666,6 @@ void checkImageViewer(int preset, bool dark, bool screenshots);
 
 // Exercise the production settings modal and preserve unrelated button profiles.
 void buttonMapping(Fixture &fixture, const QString &name, bool volume);
-
-void checkAndroidBrightness(int preset, bool dark, bool supportsWarmth, bool screenshots = false);
 
 // The end handle extends across a page turn and can end the draft back on the previous page.
 void checkAnnotationPageEndMenu(int preset, bool dark, bool vertical = false,

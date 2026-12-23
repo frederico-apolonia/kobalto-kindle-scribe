@@ -1,7 +1,6 @@
 # The Kobo update window and firmware 4's touch input are checked here too.
 add_executable(kobalt-reader-ui-tests
     "${KOBALT_ROOT}/tests/integration/reader_ui/annotations.cpp"
-    "${KOBALT_ROOT}/tests/integration/reader_ui/boox.cpp"
     "${KOBALT_ROOT}/tests/integration/reader_ui/canvas.cpp"
     "${KOBALT_ROOT}/tests/integration/reader_ui/connections.cpp"
     "${KOBALT_ROOT}/tests/integration/reader_ui/controls.cpp"
@@ -50,8 +49,6 @@ foreach(check widgetKeyboardEntry widgetKeyboardAccents widgetKeyboardLayouts wi
         libraryThemeSurface
         libraryCanvasChildUpdates
         libraryCanvasFollowsViewport
-        booxAppCanvases
-        booxLibraryHandoff
         libraryOnboardingLayout
         libraryListFillsPage
         regularIconWeight

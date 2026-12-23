@@ -15,7 +15,7 @@
 | --- | --- |
 | `books`, `lists`, `entries` | Bookmarks and highlights: one row per book, one per list with its revision and size, and one per entry. See [Annotations and words](annotations.md). |
 | `book_state(identity, format, revision, payload)` | One JSON object per book, at most 16 KiB. See [Book state](book-state.md). |
-| `profile_state(name, format, revision, payload)` | App records: `reading-speed`, `last-book` (recent-book metadata), `nickel-recent-books`, `pocketbook-recent-books:<profile>`, `bookmark-pins:*`, `activity-hidden-books`, `reading-day:*`, `reading-hours:*`. The size limit is 256 KiB for `last-book`, `nickel-recent-books` and each `pocketbook-recent-books:<profile>` record. The limit for `activity-hidden-books` is 64 KiB. Other records are at most 16 KiB. |
+| `profile_state(name, format, revision, payload)` | App records: `reading-speed`, `last-book` (recent-book metadata), `nickel-recent-books`, `bookmark-pins:*`, `activity-hidden-books`, `reading-day:*`, `reading-hours:*`. The size limit is 256 KiB for `last-book` and `nickel-recent-books`. The limit for `activity-hidden-books` is 64 KiB. Other records are at most 16 KiB. |
 | `library_books` | One row per discovered book: source key, folder, metadata, cover file name, timestamps, progress and read status. The Kobalt Library saves changed and removed books by key. Opening a book or saving its progress touches only its row. |
 | `library_folders` | Folder keys, labels and display order. |
 | `reading_sessions` | Reading intervals. See [Reading sessions](#reading-sessions). |
@@ -98,14 +98,13 @@
 
 ## Reading sessions
 
-Android, desktop and Kobo record foreground reading intervals in `reading_sessions`. The JSON backend does not record them.
+Desktop and Kobo record foreground reading intervals in `reading_sessions`. The JSON backend does not record them.
 
 ### Rows
 
 - Each row has a UUID, a book key, the reading identity, content fingerprint and source key, a title and author snapshot, start and last-seen UTC milliseconds, active milliseconds, start and end positions, and a status: `active`, `completed` or `interrupted`.
 - Text and positions are at most 4,096 UTF-16 code units each.
 - The book key is the annotation book key. Matching fingerprints share a key. Changed editions stay separate.
-- Android folder books also keep their document-provider key.
 - Indexes cover book and start time, and start time. The first recovery adds a partial index on active sessions, including in existing version-4 profiles. Later recoveries use it to find unfinished intervals.
 - There is no foreign key to annotations or the Library. Removing a book or marking it unread keeps its sessions.
 - Migration creates no rows for reading before sessions existed.
@@ -144,7 +143,6 @@ Android, desktop and Kobo record foreground reading intervals in `reading_sessio
 The Stats caption reads recent days on the writer thread. It reads earlier days while the current streak continues, including unsaved time from the open book. It uses the session start index to find older intervals whose estimated time could reach those dates. If the session has a valid hourly observation on any date, Kobalt skips that estimate. Opening [Activity Overview](../reader/progress.md#activity) reads session counts and book metadata, dates with valid hourly observations, daily totals, book progress and saved-word counts. The first visit to Calendar, Books or Records loads the full history, including positions and hourly amounts. Daily and hourly totals are format-1 `profile_state` records.
 
 - On Kobo, the `dismissed` object in `nickel-recent-books` maps each removed ContentID to its DateLastRead value. This hides that opening from Recent books until the reading date changes. It does not change Nickel’s database.
-- On PocketBook, the `dismissed` object in `pocketbook-recent-books:<profile>` maps each removed file path to the `books_settings.opentime` value as a decimal string. Only the matching opening in that PocketBook profile stays hidden.
 - `activity-hidden-books` holds a `books` array of book keys. It is deleted when empty. A missing, damaged or newer record hides nothing and is not rewritten.
 - `reading-day:<ISO date>:<opening UUID>` holds one opening's active milliseconds for one local date. Newer records also hold the book key.
 - `reading-hours:<session UUID>:<ISO date>` holds active milliseconds per local hour.
@@ -190,7 +188,7 @@ The Stats caption reads recent days on the writer thread. It reads earlier days 
 
 ## Unusable saved data
 
-Profile preparation checks saved data before anything uses it. On Kobo it runs when the first book opens. On Android and desktop it runs when the reader controller starts, and again before a book opens if storage failed.
+Profile preparation checks saved data before anything uses it. On Kobo it runs when the first book opens. On desktop it runs when the reader controller starts, and again before a book opens if storage failed.
 
 - Invalid JSON, files over 16 KiB and unsupported schemas are unusable. Reader settings support schema 1. Settings without a schema are upgraded. KOSync accounts support schemas 1 and 2.
 - `kobalt.sqlite` is unusable when it has Kobalt's application ID and an unsupported version, or is damaged, empty, foreign or in another encoding.
@@ -199,5 +197,5 @@ Profile preparation checks saved data before anything uses it. On Kobo it runs w
 - The database's `-wal`, `-journal` and `-shm` files move with it. A readable database first folds in a log left by a crash. A file that is not a database loses its log when SQLite opens it.
 - `backups/` holds these recovery copies and, on Kobo, `legacy-profile/` with the profile files of beta 10 and earlier ([Kobo updates](../reader/kobo-ota.md)). `migration-backup/` holds import snapshots.
 - Settings then start from defaults, the sync account is signed out and the database starts empty. The next reader shows a notice after its first page. It names what was reset and where the backups are.
-- When a file cannot be read or moved, Kobalt does not use the profile. Kobo shows an alert that recommends a file system repair or a reset, and offers Kobo's own reader. Android and desktop refuse to open the book with the same advice. The next opening checks again.
+- When a file cannot be read or moved, Kobalt does not use the profile. Kobo shows an alert that recommends a file system repair or a reset, and offers Kobo's own reader. Desktop refuses to open the book with the same advice. The next opening checks again.
 - Settings that become damaged, too large or newer while a book is open stay in place. Close and synchronous checkpoints then skip layout memory and still save the position. A read error still fails those saves, so closing offers Retry.

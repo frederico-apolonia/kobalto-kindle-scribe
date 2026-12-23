@@ -76,7 +76,6 @@ public:
     void setUpdates(CheckForUpdate check);
     enum class Destination { Quit, Home };
     void setLibraryExitAction(std::function<void()> action,
-                              std::function<void()> openIntegration = {},
                               Destination destination = Destination::Quit);
     // Follows the reader's dark mode and any color scheme supported by the host.
     void applyLibraryTheme(const QJsonObject &preferences, const FontSources &sources,
@@ -144,7 +143,7 @@ private:
     const QGraphicsItem::CacheMode proxyCache;
     const QStringList providerIds;
     KeyboardFactory keyboard;
-    std::function<void()> libraryExitAction, openPocketBookIntegration;
+    std::function<void()> libraryExitAction;
     Destination exitDestination = Destination::Quit;
     CheckForUpdate updateCheck;
     UpdateChannelPreference updatePreference;

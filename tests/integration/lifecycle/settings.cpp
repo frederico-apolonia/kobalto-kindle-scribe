@@ -118,7 +118,7 @@ void ReaderLifecycleTests::settingsKobaltLibraryVisibility()
     reader::SettingsPanelInputs inputs;
     inputs.automaticBookOpeningSupported = true;
     inputs.showKobaltLibrarySupported = true;
-    for (auto brand : { ReaderBrand::Tolino, ReaderBrand::PocketBook }) {
+    for (auto brand : { ReaderBrand::Kobo, ReaderBrand::Tolino }) {
         inputs.brand = brand;
         reader::SettingsPanel settings(&window, inputs);
         settings.settingsTabButtons[int(reader::SettingsPage::System)]->click();

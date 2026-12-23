@@ -123,7 +123,7 @@ register_desktop_tests(integration
     settingsSleepPrivacy)
 register_desktop_tests(fast
     sleepRandomStatusSelection settingsStandby settingsAutomaticOpening
-    settingsAndroidBrightness settingsZenPage settingsFeatures settingsDebugMode
+    settingsZenPage settingsFeatures settingsDebugMode
     settingsDebugLog settingsBatteryHistory settingsFeatureLists settingsZenMode)
 register_desktop_tests(integration settingsStylingSamples)
 register_desktop_tests(fast
@@ -177,7 +177,7 @@ register_desktop_tests(fast
     activityChartLabels activityDelete)
 register_desktop_tests(integration
     settingsChoicePopupDismissal largeInterfaceScale largeInterfaceScaleLongExit
-    bookmarkReturn booxMenuDismissalRefresh booxRetirementFrame)
+    bookmarkReturn menuDismissalRefresh retirementFrame)
 register_desktop_tests(fast
     annotationTwoFingerTapConsumesWholeSequence annotationRightClickRejectsChords)
 register_desktop_tests(integration

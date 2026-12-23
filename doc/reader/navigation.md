@@ -29,7 +29,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
   - Each panel keeps the same wrapping and boundary behavior as its arrows.
 - Definition, footnote and license text stops at its ends. Confirmation dialogs block paging behind them.
 - While Navigate uses the whole-book layout, page buttons move its preview by one page and the reading position changes only when you confirm the preview. Before Hybrid adopts the whole-book layout, page buttons turn the reading page and refresh the previews while Navigate stays open.
-- On PocketBook and Kobo, a remote or keyboard that sends arrow keys can turn pages. Right and Down go forward. Left and Up go back. On PocketBook, arrow keys move the cursor while editing text. On Kobo, other remote keys, such as Page Up, Page Down, volume and media keys, do nothing.
+- On Kobo, a remote or keyboard that sends arrow keys can turn pages. Right and Down go forward. Left and Up go back. On Kobo, other remote keys, such as Page Up, Page Down, volume and media keys, do nothing.
 
 - Paginated lists and text panels also accept horizontal swipes: swipe left for Next and right for Previous.
   - Swipes use the panel's arrows, including their wrapping and end boundaries. Swiping a list row does not select it. Sliders, editable text, scrolling controls and views with their own swipe behavior keep their gestures. A font hold keeps its default-font action.
@@ -43,7 +43,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 - Settings > Controls > Hardware buttons opens a centered modal for the host's available physical buttons.
   - The row is hidden when the host has no supported buttons. Tap a button in the device diagram or its action row to choose Previous page, Next page or Do nothing. Do nothing consumes the press without turning a page.
-  - Cancel discards the draft; Done saves it for all books without waiting for storage on the reading thread. Android labels its controls Volume up (+) and Volume down (−). Menus and Navigate previews keep the host's usual directions.
+  - Cancel discards the draft; Done saves it for all books without waiting for storage on the reading thread. Menus and Navigate previews keep the host's usual directions.
   - Keyboards, Bluetooth arrow keys, touch taps and swipes keep their existing behavior. Missing or invalid saved button actions retain the host's native direction, including Nickel's rotation and inversion policy.
   - On Kobo, the diagram shows which physical key uses the Button 1 or Button 2 assignment in the current orientation. In upright portrait, Button 1 is the upper key and Button 2 is the lower key.
   - On Kindle Oasis 2 and 3, Button 1 is the upper button in the current grip and goes forward by default. Button 2 is the lower button and goes back. Changing grip swaps the physical buttons. Changing the book orientation in Layout does not change the grip.
@@ -109,7 +109,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
     - After a layout change or when Hybrid finishes counting pages, the number updates to the page that contains the saved passage. You can still return to the passage while Kobalt looks up its page number.
     - A jump from Chapters, from its landmarks or to a printed page saves the page you left in the same way.
 - For a web link, Kobalt opens a centered confirmation modal with the full URL and asks whether to open it in the browser.
-  - Choose Open to open an HTTP or HTTPS link in Kobo's built-in browser or the Android or desktop browser. Choose Cancel to keep reading. If the browser is unavailable, the URL stays visible and Open is disabled.
+  - Choose Open to open an HTTP or HTTPS link in Kobo's built-in browser or the desktop browser. Choose Cancel to keep reading. If the browser is unavailable, the URL stays visible and Open is disabled.
 
 - Settings > Controls > Links includes Tappable links with three choices: Footnotes only, Footnotes and links, and Always require long press.
   - Footnotes only is the default. Always require long press keeps page and menu actions on link taps. Footnotes only uses the same note detection as Follow link. Footnotes and links also includes passage, website and unavailable links.
@@ -136,7 +136,7 @@ In Chapters, tap the three dots beside Close for publisher navigation.
 
 ## Search
 
-- Search uses Kobalt's keyboard on Kobo and Mac and the system keyboard on Android.
+- Search uses Kobalt's keyboard on Kobo and Mac.
 - Search in the reading menu opens an empty field with Whole book selected. If the last search found matches, Show previous search results restores its query, options, scope and results page. Submitting a new search replaces those results. In Hybrid mode you can search while the page count is pending. Search uses the chapter text until a whole-book layout is available for a new query.
   - The scope button beside the query shows the icon of the selected scope and opens the Search in radio list. Each radio row shows the same icon on the right. It also offers Current chapter, Up to this page and After this page.
   - A section header below the search box shows the selected scope and the match count. For example, it can show “8 matches up to this page” or “118 matches after this page”. Reopening results keeps the original page and chapter. Submitting a different query sets the search scope and return position relative to the page you are reading. Up to this page includes the displayed page and clips excerpts at its end. After this page starts on the following page.
@@ -147,7 +147,6 @@ In Chapters, tap the three dots beside Close for publisher navigation.
   - After opening a match, open the reading menu and tap Return to search to reopen the same results page. The close button on the row discards the shortcut. If the search was still scanning, it starts again and returns to the saved match as soon as it finds it. After a resize, the results page may fit a different number of rows.
   - Return to original position appears above the page controls with the first matches. The page number sits on the right or below the label if space is limited. It closes Search and goes back to where you started. The back arrow closes Search and keeps your current reading position.
 - The Kobalt keyboard follows the reader's light or dark mode. It usually takes a third of the screen height and can use up to half on short screens. Switching from four rows of letters and controls to five rows of symbols and controls keeps the keyboard the same height.
-- On Android, Search keeps the capitalization you type.
 - Submitting a query closes the keyboard and stops editing the query. Tap the query to edit it again. If the layout changes while Search is open, Kobalt restarts the query after the new layout is ready and replaces its results, including completed results.
 - Opening Search prepares searchable text on the engine worker while the user types. Queries reuse this in-memory text and its source-position map; they do not scan rendered pages. Preparation and matching yield between worker batches. Layout changes discard the prepared text. Closing Search or submitting another query cancels the previous search.
 - By default, Search ignores case and matches parts of words. Tap the sliders beside Search to turn on Whole words only or Match case. Apply runs the query again. The options reset with the search panel when you close the book or change the interface text size. Changing Match case rebuilds the prepared text on the worker.

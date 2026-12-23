@@ -9,7 +9,7 @@ These rules keep Kobalt's Markdown accurate and easy to scan, and stop docs from
 | `README.md` | End-user overview and installation. The user owns this file. Do not edit it unless asked. |
 | `AGENTS.md` | Cross-cutting rules, safety rules and the map of the repository and docs. Keep it short. Put detailed flags and procedures in `doc/`. |
 | `doc/guide.md` | Plain-language guide for users: how Kobalt works, sync, battery, Wi-Fi and limits. No internal names or build details. |
-| `doc/building.md` | Build prerequisites, CMake presets, SDKs, Kobo, Android and desktop builds, and formatting. No test inventories or viewer manuals. |
+| `doc/building.md` | Build prerequisites, CMake presets, SDKs, Kobo, Kindle and desktop builds, and formatting. No test inventories or viewer manuals. |
 | `doc/reader.md` and `doc/reader/<area>.md` | Reader behavior, controls and feature rules, by area. |
 | `doc/storage.md` and `doc/storage/<area>.md` | Saved-data formats, settings and book-state keys, SQLite and journal rules, migrations and caches. |
 | `doc/validation.md` and `doc/validation/<area>.md` | Validation commands, guards, fixtures, switches, diagnostics and known gaps, by area. |

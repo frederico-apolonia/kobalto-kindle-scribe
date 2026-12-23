@@ -23,7 +23,7 @@ The reading clock ticks just after the wall-clock minute changes. It combines th
 
 The timer fires 50 ms after the start of the next minute. If it fires early, it only re-arms, so the minute work runs once a minute. The host's reader check, an open reading menu or a visible clock, battery or time-left field keeps the timer running. Fields in a disabled header or footer do not start the timer or request the reading pace.
 
-On Kobo the reader check always needs the minute tick. On Android and desktop, a reader without a visible field that needs the tick does not wake until the menu opens or the user adds such a field. On Kobo, when Nickel resumes from standby with the reading clock visible, Kobalt checks the wall time and runs a missed minute tick. This uses Nickel's existing wakeup. The timer stops when the reader hides or the device sleeps.
+On Kobo the reader check always needs the minute tick. On desktop, a reader without a visible field that needs the tick does not wake until the menu opens or the user adds such a field. On Kobo, when Nickel resumes from standby with the reading clock visible, Kobalt checks the wall time and runs a missed minute tick. This uses Nickel's existing wakeup. The timer stops when the reader hides or the device sleeps.
 
 Between queries the reader keeps the last reading pace. A sleep screen or progress save without a visible time-left field uses the pace from the start of the reading interval or the last time the menu was open. The reading-time minutes in the menu need no tick of their own. Opening the menu pauses the reading clock and refreshes the status.
 
