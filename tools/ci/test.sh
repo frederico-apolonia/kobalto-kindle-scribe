@@ -166,6 +166,13 @@ KOBALT_NATIVE_SANITIZE=1 JOBS=2 \
 [[ $(cat "$scratch/native/configure-preset") == linux-sanitize ]]
 [[ $(cat "$scratch/native/build-preset") == linux-sanitize ]]
 [[ $(cat "$scratch/native/ctest-args") == '--preset linux-sanitize' ]]
+# The Kindle host checks use their own preset in the same image.
+KOBALT_NATIVE_KINDLE=1 JOBS=2 \
+    CONTAINER_ENGINE="$scratch/native-bin/docker" CMAKE_COMMAND="$scratch/native-bin/cmake" \
+    PATH="$scratch/native-bin:$PATH" bash "$scratch/native/tools/ci/native-tests.sh"
+[[ $(cat "$scratch/native/configure-preset") == kindle-native ]]
+[[ $(cat "$scratch/native/build-preset") == kindle-native ]]
+[[ $(cat "$scratch/native/ctest-args") == '--preset kindle-native' ]]
 # The linked checkout's .git file must resolve inside the Linux container.
 git -C "$scratch/native" init -q
 git -C "$scratch/native" add cmake tools dependencies
