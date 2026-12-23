@@ -11,6 +11,15 @@ if(NOT KOBALT_KINDLE_NATIVE_TESTING AND NOT CMAKE_CROSSCOMPILING)
     message(FATAL_ERROR "Use the Kindle SDK toolchain, or explicitly enable KOBALT_KINDLE_NATIVE_TESTING")
 endif()
 set(KOBALT_KINDLE ON)
+# This host never creates a sensor, since its display plugin reads the accelerometer. The host checks can
+# therefore run with a Qt without Sensors, as in the pinned Linux image of CI.
+option(KOBALT_KINDLE_SENSORS "Link Qt Sensors; only the host checks can do without it" ON)
+if(NOT KOBALT_KINDLE_SENSORS)
+    if(NOT KOBALT_KINDLE_NATIVE_TESTING)
+        message(FATAL_ERROR "The Kindle package needs Qt Sensors")
+    endif()
+    add_compile_definitions(KOBALT_NO_SENSORS)
+endif()
 # This fork's name, shown wherever upstream shows its own (see cmake/strings.cmake).
 set(KOBALT_APP_NAME Kobalto)
 set(adapters main.cpp window.cpp window.h services.cpp services.h display.cpp device.cpp device.h)

@@ -2,6 +2,7 @@
 # Builds and runs the full native test suite on Linux, in the prepared kobuild
 # Linux image. CI compiles packages in parallel. Set KOBALT_LINUX_IMAGE to
 # use another prepared image, such as a local kobuild build; it is not pulled.
+# KOBALT_NATIVE_KINDLE=1 runs the Kindle host checks instead.
 set -euo pipefail
 mode=${1:-all}
 case "$mode" in all|build|test|paired) ;; *) echo 'Expected all, build, test or paired' >&2; exit 2 ;; esac
@@ -26,6 +27,19 @@ case "$sanitize" in
         fi
         ;;
     *) echo 'KOBALT_NATIVE_SANITIZE must be 0 or 1' >&2; exit 2 ;;
+esac
+kindle=${KOBALT_NATIVE_KINDLE:-0}
+case "$kindle" in
+    0) ;;
+    1)
+        if [[ "$mode" != all || "$shards" != 1 || "$sanitize" != 0 || "${KOBALT_BENCHMARK_LINKERS:-0}" != 0 ]]; then
+            echo 'Kindle host checks build and run in one step, without shards, sanitizers or a linker benchmark' >&2
+            exit 2
+        fi
+        configure=kindle-native
+        build=kindle-native
+        ;;
+    *) echo 'KOBALT_NATIVE_KINDLE must be 0 or 1' >&2; exit 2 ;;
 esac
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root"
@@ -76,6 +90,8 @@ fi
         configure=$9; build=${10}; use_plan=${11}
         if [[ "$mode" != test ]]; then
             options=(-DCMAKE_AUTOGEN_ORIGIN_DEPENDS="$autogen")
+            # The image has no Qt Sensors, which the Kindle host does not use.
+            [[ "$configure" != kindle-native ]] || options+=(-DKOBALT_KINDLE_SENSORS=OFF)
             if [[ "$compiler_cache" == 1 ]]; then
                 command -v ccache
                 options+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
@@ -116,7 +132,7 @@ fi
             if [[ "$mode" == paired ]]; then
                 ctest --preset linux --show-only=json-v1 > build/validate/linux-tests.json
                 ctest --preset linux --parallel "$jobs" -L "^linux-extra$" --no-tests=error
-            elif [[ "$configure" == linux-sanitize ]]; then
+            elif [[ "$configure" == linux-sanitize || "$configure" == kindle-native ]]; then
                 ctest --preset "$configure"
             else
                 indices="$shard,,$shards"

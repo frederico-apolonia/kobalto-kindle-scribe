@@ -110,7 +110,7 @@ Inputs (paths are yours to choose):
 
    On Docker Desktop for Mac, a long build that writes its build tree and the dependency cache to host folders has stalled in the file-sharing layer (the container blocks in the kernel and cannot even be killed until Docker is restarted). Set `KINDLE_OUT` and `KINDLE_DEPENDENCY_CACHE` to Docker volume names to keep both off the file share, then copy `package/` out of the volume.
 
-   The root `kindle` preset does the same inside an environment that already has the toolchain (`KOBALT_KINDLE_QT` for the Kindle Qt install, `KOBALT_KINDLE_QT_HOST`, `KOBALT_KINDLE_QTSENSORS`, `KOBALT_KINDLE_FBINK`). CI does not build the Kindle port.
+   The root `kindle` preset does the same inside an environment that already has the toolchain (`KOBALT_KINDLE_QT` for the Kindle Qt install, `KOBALT_KINDLE_QT_HOST`, `KOBALT_KINDLE_QTSENSORS`, `KOBALT_KINDLE_FBINK`). CI runs the [host checks](#host-checks) but does not build the Kindle package.
 
 The package does not contain Qt or OpenSSL. Copy `lib/` (Qt Core, Gui, Widgets, Network, Sql, Sensors, `libssl.so.3` and `libcrypto.so.3` from `KINDLE_OPENSSL`, plus the GCC `libstdc++` and `libgcc_s` that match the compiler), `plugins/sqldrivers/libqsqlite.so` and `plugins/tls/libqopensslbackend.so` from the Qt install next to it, and add a `qt.conf` that points at them.
 
@@ -192,6 +192,8 @@ ctest --preset kindle-native
 ```
 
 They do not exercise the plugin, the panel or the launcher.
+
+CI runs them in the pinned Linux image, which has no Qt Sensors, with `KOBALT_NATIVE_KINDLE=1 bash tools/ci/native-tests.sh`. That configures `-DKOBALT_KINDLE_SENSORS=OFF`; the Kindle host creates no sensor, and the package still links the module.
 
 Run the dry runs above on the device from a copy in `/tmp` if Kobalto is also running live, because a running executable cannot be replaced. Keep `/tmp` in mind: it is a 64 MB RAM disk shared with the system.
 

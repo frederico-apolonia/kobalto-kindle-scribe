@@ -5,7 +5,8 @@ target_link_libraries(kobalt_app PRIVATE
     kobalt_assets kobalt_dictionaries kobalt_engine kobalt_library kobalt_model kobalt_platform
     kobalt_publication kobalt_reading kobalt_render kobalt_settings kobalt_storage kobalt_support
     kobalt_sync kobalt_ui)
-if(KOBALT_TARGET STREQUAL "desktop" AND NOT KOBALT_DESKTOP_SENSORS)
+if((KOBALT_TARGET STREQUAL "desktop" AND NOT KOBALT_DESKTOP_SENSORS)
+        OR (KOBALT_TARGET STREQUAL "kindle" AND NOT KOBALT_KINDLE_SENSORS))
     target_compile_definitions(kobalt_app PRIVATE KOBALT_NO_SENSORS)
 else()
     target_link_libraries(kobalt_app PRIVATE ${qt}::Sensors)

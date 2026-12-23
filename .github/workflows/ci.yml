@@ -1,8 +1,11 @@
 name: Build and release
 
+# Runs when frederico-apolonia merges a pull request into dev, on a release tag and on request.
 on:
+  pull_request:
+    types: [closed]
+    branches: [dev]
   push:
-    branches: [main, develop]
     tags: ['v*']
   workflow_dispatch:
     inputs:
@@ -29,8 +32,16 @@ on:
 permissions:
   contents: read
 
+# One run at a time, so that a self-hosted runner is not flooded; a release tag keeps its own run. A pull request
+# closed without such a merge runs nothing and gets a group of its own, so that it cannot stop or replace a run.
 concurrency:
-  group: kobalt-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    kobalt-${{ github.workflow }}-${{
+      github.event_name == 'pull_request'
+      && !(github.event.pull_request.merged && github.event.pull_request.merged_by.login == 'frederico-apolonia')
+      && github.run_id
+      || startsWith(github.ref, 'refs/tags/') && github.ref
+      || 'serial' }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
@@ -38,8 +49,12 @@ env:
   KOBALT_RELEASE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
 
 jobs:
+  # Every job needs this one, so its condition gates the whole run.
   superseded:
-    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.merged && github.event.pull_request.merged_by.login == 'frederico-apolonia')
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -52,6 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           persist-credentials: false
       - id: select
         uses: actions/github-script@v8
@@ -61,12 +77,13 @@ jobs:
   validation:
     needs: superseded
     if: needs.superseded.outputs.proceed == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: version
@@ -82,11 +99,12 @@ jobs:
 
   native-build:
     needs: validation
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Cache compiled dependencies
@@ -141,7 +159,7 @@ jobs:
 
   native-tests:
     needs: native-build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -150,6 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -172,9 +191,36 @@ jobs:
           path: build/costs-${{ matrix.shard }}.txt
           key: costs-v1-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+  kindle-tests:
+    needs: validation
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Cache compiled dependencies
+        uses: actions/cache@v5
+        with:
+          path: build/dependency-cache
+          key: deps-v2-${{ runner.os }}-${{ runner.arch }}-kindle-host-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/dependencies.cmake', 'src/model/CMakeLists.txt', 'src/support/CMakeLists.txt', 'src/settings/CMakeLists.txt', 'cmake/targets/kindle.cmake', 'cmake/reader_device.cmake', 'cmake/sdk-image.sh', 'dependencies/**/*', 'cmake/shared-inputs.cmake', 'tools/ci/native-tests.sh') }}
+      - name: Cache Kindle compilation
+        uses: actions/cache@v5
+        with:
+          path: build/ccache
+          key: objects-v1-kindle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/sdk-image.sh') }}-${{ github.sha }}
+          restore-keys: objects-v1-kindle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/sdk-image.sh') }}-
+      - name: Build and run the Kindle Scribe host checks
+        env:
+          KOBALT_NATIVE_KINDLE: '1'
+          KOBALT_COMPILER_CACHE: '1'
+        run: bash tools/ci/native-tests.sh
+
   build-kobo:
     needs: validation
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -183,6 +229,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Cache compiled dependencies
@@ -219,11 +266,12 @@ jobs:
   archive-source:
     needs: validation
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Cache verified source downloads
@@ -250,12 +298,13 @@ jobs:
   release-draft:
     needs: [validation, native-tests, build-kobo, archive-source]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.KOBALT_RUNNER || 'ubuntu-24.04' }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
