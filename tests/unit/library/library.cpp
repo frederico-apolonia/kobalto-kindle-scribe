@@ -1220,6 +1220,35 @@ int main(int argc, char **argv)
                         && reopened.settings.dismissedRecent.contains("gone"),
                 "Importing the Library lost its removals from Recent");
     }
+    // An import that stops after writing the view options keeps the removals on the retry.
+    {
+        const auto directory = root.filePath("interrupted-import");
+        require(QDir().mkpath(directory), "Cannot create the interrupted import fixture");
+        write(directory + "/library.json",
+              "{\"schema\":1,\"folders\":[],\"books\":[],"
+              "\"settings\":{\"dismissed_recent\":[\"gone\"]}}");
+        require(kobalt::storage::profileTransaction(
+                        directory,
+                        [](QSqlDatabase &db) {
+                            return QSqlQuery(db).exec(
+                                    "CREATE TEMP TRIGGER reject_import BEFORE INSERT ON "
+                                    "profile_state WHEN NEW.name='library' "
+                                    "BEGIN SELECT RAISE(ABORT,'import'); END");
+                        }),
+                "Could not install the import failure");
+        Index interrupted, retried;
+        require(!interrupted.loadDatabase(directory), "The interrupted import succeeded");
+        require(kobalt::storage::profileTransaction(directory,
+                                                    [](QSqlDatabase &db) {
+                                                        return QSqlQuery(db).exec(
+                                                                "DROP TRIGGER reject_import");
+                                                    }),
+                "Could not clear the import failure");
+        require(retried.loadDatabase(directory) && retried.settings.dismissedRecent.contains("gone")
+                        && retried.loadDatabase(directory)
+                        && retried.settings.dismissedRecent.contains("gone"),
+                "Retrying the import lost its removals from Recent");
+    }
     {
         const auto history = root.filePath("dismissed-recent");
         Index seed;
