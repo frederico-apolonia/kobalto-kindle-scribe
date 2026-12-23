@@ -312,7 +312,7 @@ function recordBaseline() {
 
 // Whether the Before set still matches the branch: its commit must be where
 // the branch now leaves its base ref, for example after a rebase onto a
-// newer develop. Without a base ref or Git there is nothing to check.
+// newer dev. Without a base ref or Git there is nothing to check.
 function baselineState(baseline) {
     if (!baseline?.commit) return null;
     const state = { commit: baseline.commit, baseRef: baseline.baseRef || null, current: null, stale: false };

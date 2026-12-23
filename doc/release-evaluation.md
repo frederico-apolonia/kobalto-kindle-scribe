@@ -161,7 +161,7 @@ The five scenarios below were added for the suite. They are opt-in, so a run wit
 ### Compare with a base
 
 ```sh
-cmake -DBASE=develop -P tools/eval/quick.cmake
+cmake -DBASE=dev -P tools/eval/quick.cmake
 ```
 
 `quick.cmake` compares the working tree with a base revision on the core suite:
