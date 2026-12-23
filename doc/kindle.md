@@ -130,7 +130,9 @@ Install under `/mnt/us/kobalt` (user storage, so it survives firmware updates an
 
 Make `kobalt`, `kobalt.sh` and `fbguard` executable. Copy `library-entry.sh` to `/mnt/us/documents/Kobalto.sh`. It is a Library script entry with the same header as KOReader's; it appears in the Library as "Kobalto", with a cover. Tap it to start Kobalto.
 
-Books are read from `/mnt/us/books` (the folder the entry passes as `KOBALT_LIBRARY`). KOReader can open the same folder; each reader keeps its own reading positions. Kobalto never modifies a book. Its own data lives in `/mnt/us/kobalt/state` and its log in `/mnt/us/kobalt/kobalt.log`.
+Books are read from `/mnt/us/books` (the folder the entry passes as `KOBALT_LIBRARY`). KOReader can open the same folder; each reader keeps its own reading positions. Kobalto never modifies a book. Its own data lives in `/mnt/us/kobalt/state` and its log in `/mnt/us/kobalt/kobalt.log`. A launch that finds the log over 1 MiB renames it to `kobalt.log.previous`, replacing the earlier one.
+
+Detailed diagnostics in `state/diagnostics/` are off. Turn them on with Detailed diagnostics on the Debug tab (shown by Debug mode in the system settings), or create `state/diagnostics-enabled` (or set `KOBALT_DIAGNOSTICS=1`) before a launch.
 
 `cmake/kindle/deploy.sh` installs a build over SSH into a reading install and a separate development copy (`/mnt/us/kobalt-dev`) and promotes one to the other; its header describes the commands. It refuses to run while a Kobalto is running.
 
@@ -175,7 +177,7 @@ Nothing below touches the display or the Amazon UI. Run `kobalt` directly with `
 | `KOBALT_KINDLE_SLEEP=<ms>[,<ms>]` | Runs the sleep path that long after start, and the wake path at the second time. |
 | `KOBALT_KINDLE_LIFECYCLE=1` | Listens to powerd although a dry run or a replay is on. |
 | `KOBALT_KINDLE_TLSCHECK=<url>` | Fetches the URL once 1.5 seconds after start, logs the TLS library, the number of trusted CAs, the result and any certificate errors, then exits. |
-| `KOBALT_KINDLE_TRACE=1` | Logs touch, mouse and tablet events (each touch with its raw and logical position), and the battery reading. |
+| `KOBALT_KINDLE_TRACE=1` | Logs touch, mouse and tablet events (each touch with its raw and logical position), the battery reading and every panel flush with its timings. |
 | `KOBALT_KINDLE_ACCEL=U\|D` | Forces the start-up orientation (portrait or inverted portrait, relative to the panel) instead of working it out from the accelerometer. |
 
 ### Host checks

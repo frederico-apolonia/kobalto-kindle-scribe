@@ -26,7 +26,7 @@ READING=/mnt/us/kobalt
 DEV=/mnt/us/kobalt-dev
 PREV=/mnt/us/kobalt-prev
 DOCUMENTS=/mnt/us/documents
-# What belongs to the program, as opposed to its state (state/ and kobalt.log).
+# What belongs to the program, as opposed to its state (state/ and the kobalt.log files).
 APP_ITEMS="kobalt kobalt.sh fbguard qt.conf assets lib plugins"
 LAUNCHER=$(cd "$(dirname "$0")/../../src/hosts/kindle/launcher" && pwd)
 
@@ -47,7 +47,7 @@ case "${1:-}" in
 init-dev)
     require_idle
     remote "[ ! -e $DEV ]" || { echo "deploy: $DEV exists already" >&2; exit 1; }
-    remote "cp -a $READING $DEV && rm -f $DEV/kobalt.log"
+    remote "cp -a $READING $DEV && rm -f $DEV/kobalt.log $DEV/kobalt.log.previous"
     # scp on the Kindle (Dropbear) does not take a space in the remote name, so rename afterwards.
     send "$LAUNCHER/Kobalt-Dev.sh" "$HOST:$DOCUMENTS/Kobalt-Dev.tmp"
     remote "mv $DOCUMENTS/Kobalt-Dev.tmp '$DOCUMENTS/Kobalt Dev.sh'"

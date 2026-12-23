@@ -327,7 +327,8 @@ int main(int argc, char **argv)
     if (qEnvironmentVariableIntValue("KOBALT_KINDLE_TRACE"))
         app.installEventFilter(new Trace(&app));
     app.setFont(ui::interfaceFont());
-    initializeDiagnostics(profile + "/diagnostics");
+    initializeDiagnostics(profile + "/diagnostics", diagnosticsRequested(profile));
+    setDiagnosticsMarker(profile);
     const storage::Paths paths{ profile + "/config" };
     if (!QDir().mkpath(paths.directory)) {
         qCritical() << "Cannot create settings directory" << paths.directory;
