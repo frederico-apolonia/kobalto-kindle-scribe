@@ -62,7 +62,7 @@ Match the closest existing control. Read [UI copy](doc/ui-copy.md) before editin
 
 ## Git
 
-- Work in `worktrees/<name>` on `feature/<name>`. Integrate into `dev` by fast-forward or cherry-pick; only upstream syncs are merge commits.
+- Work in `worktrees/<name>` on `feature/<name>`. Integrate into `dev` through a pull request on this fork (never upstream) that the owner merges, rebased to keep history linear; CI runs only then. Upstream syncs are merge commits.
 - Do not stage, commit, push or publish without permission. No agent co-author. Commit messages are one imperative line.
 - Format C/C++ with `.clang-format`.
 - Docs live in `doc/`, edited in place. The root `README.md` belongs to the user and keeps the fork notice; the About screen keeps it too.
