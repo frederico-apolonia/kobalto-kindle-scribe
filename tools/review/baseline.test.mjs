@@ -99,7 +99,7 @@ test('baseline worktrees share the build and record their own captures', async t
         'await copyFile(args[args.indexOf("--source") + 1] + "/manifest.json", "recorded.json");'
     ].join('\n'));
 
-    git('init', '-q', '-b', 'develop');
+    git('init', '-q', '-b', 'dev');
     git('add', '.');
     git('-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
     git('worktree', 'add', '-q', '--detach', sibling, 'HEAD');
