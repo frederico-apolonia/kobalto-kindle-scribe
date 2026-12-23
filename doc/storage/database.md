@@ -27,6 +27,15 @@
 - An unsupported record format, or a malformed or oversized payload, blocks updates.
 - Optional fields, nested values, Unicode and embedded NUL characters survive import and edits.
 
+### Recent books removals
+
+The `library` record in `profile_state` marks an imported catalogue. Its payload, at most 256 KiB, holds the books removed from Recent books:
+
+- `dismissed_recent` is an array of source keys, including missing local files. Opening a book again or removing it from the Library clears its key. This list does not change the stored opening time or reading progress.
+- `dismissed_native_openings` maps a device-catalogue key to its last reading time in milliseconds as a decimal string. A scan clears the dismissal when the device reports a newer opening.
+
+Older profiles keep both in the `library` object of the settings file. Loading the catalogue moves them here. An older build does not read this record, so removed books show in Recent books again after a rollback.
+
 ### Diagnostic JSON backend
 
 - `KOBALT_ANNOTATIONS_SQLITE=0` selects the legacy JSON backend for diagnostics. So does a build with `-DKOBALT_SQLITE_ANNOTATIONS_DEFAULT=OFF`.
