@@ -12,10 +12,12 @@ public:
     StarDict();
     ~StarDict();
     bool open(const QString &directory, const QString &id, QString *error);
+    // `rejected` is set when the index itself is invalid, so unchanged files fail again.
     DictionaryResult lookup(const QString &word);
     static bool prepare(const QString &directory, const QString &id, QString *error,
                         const std::function<bool()> &cancelled = {},
-                        const std::function<void(qint64, qint64)> &progress = {});
+                        const std::function<void(qint64, qint64)> &progress = {},
+                        bool *rejected = nullptr);
 
 private:
     struct Data;

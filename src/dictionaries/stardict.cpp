@@ -225,7 +225,7 @@ struct Body
 
 bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCount, QString *error,
            const std::function<bool()> &cancelled, quint32 expectedCount,
-           const std::function<void(quint32)> &progress)
+           const std::function<void(quint32)> &progress, bool *rejected)
 {
     QFile file(path);
     mainthread::BlockingOperation blockingOperation("dictionary-index-write");
@@ -234,6 +234,12 @@ bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCoun
         return fail(error, strings::get("dictionaries.cannot_read_dictionary_index"));
     QByteArray previous;
     quint32 count = 0;
+    // The same files would be rejected again. A failed read or write may not repeat.
+    const auto reject = [&](const QString &message) {
+        if (rejected)
+            *rejected = file.error() == QFileDevice::NoError;
+        return fail(error, message);
+    };
     while (!file.atEnd()) {
         if (cancelled && cancelled())
             return fail(error, strings::get("dictionaries.installation_cancelled"));
@@ -241,7 +247,7 @@ bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCoun
             progress(count);
         const qint64 position = file.pos();
         if (position > 0xffffffffLL)
-            return fail(error, strings::get("dictionaries.dictionary_index_is_too_large"));
+            return reject(strings::get("dictionaries.dictionary_index_is_too_large"));
         QByteArray word;
         bool ended = false;
         for (int i = 0; i < 256; ++i) {
@@ -257,12 +263,11 @@ bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCoun
         const auto value = file.read(suffix);
         if (!ended || word.isEmpty() || QString::fromUtf8(word).toUtf8() != word
             || value.size() != suffix || (!previous.isEmpty() && compare(previous, word) > 0))
-            return fail(error, strings::get("dictionaries.invalid_stardict_index"));
+            return reject(strings::get("dictionaries.invalid_stardict_index"));
         if (suffix == 8
                     ? quint64(be32(value.constData())) + be32(value.constData() + 4) > bodyLength
                     : be32(value.constData()) >= wordCount)
-            return fail(error,
-                        strings::get("dictionaries.dictionary_index_points_outside_its_data"));
+            return reject(strings::get("dictionaries.dictionary_index_points_outside_its_data"));
         char bytes[4];
         qToBigEndian<quint32>(position, reinterpret_cast<uchar *>(bytes));
         if (positions.write(bytes, 4) != 4)
@@ -271,7 +276,7 @@ bool index(const QString &path, int suffix, quint32 bodyLength, quint32 wordCoun
         ++count;
     }
     if (count != expectedCount)
-        return fail(error, strings::get("dictionaries.stardict_word_count_differs_from_its_index"));
+        return reject(strings::get("dictionaries.stardict_word_count_differs_from_its_index"));
     if (!positions.commit())
         return fail(error, strings::get("dictionaries.cannot_save_dictionary_index"));
     return true;
@@ -325,7 +330,7 @@ StarDict::~StarDict() = default;
 
 bool StarDict::prepare(const QString &directory, const QString &id, QString *error,
                        const std::function<bool()> &cancelled,
-                       const std::function<void(qint64, qint64)> &progress)
+                       const std::function<void(qint64, qint64)> &progress, bool *rejected)
 {
     const auto prefix = QDir(directory).filePath(id);
     QFile ifo(prefix + ".ifo");
@@ -361,17 +366,22 @@ bool StarDict::prepare(const QString &directory, const QString &id, QString *err
     if (!valid || (synonyms && !hasSynonyms))
         return fail(error, strings::get("dictionaries.missing_stardict_inflection_index"));
     const qint64 total = qint64(words) + synonyms;
-    if (!index(prefix + ".idx", 8, body.length, words, error, cancelled, words, [&](quint32 count) {
-            if (progress)
-                progress(count, total);
-        }))
+    if (!index(
+                prefix + ".idx", 8, body.length, words, error, cancelled, words,
+                [&](quint32 count) {
+                    if (progress)
+                        progress(count, total);
+                },
+                rejected))
         return false;
     if (hasSynonyms
-        && !index(prefix + ".syn", 4, body.length, words, error, cancelled, synonyms,
-                  [&](quint32 count) {
-                      if (progress)
-                          progress(qint64(words) + count, total);
-                  }))
+        && !index(
+                prefix + ".syn", 4, body.length, words, error, cancelled, synonyms,
+                [&](quint32 count) {
+                    if (progress)
+                        progress(qint64(words) + count, total);
+                },
+                rejected))
         return false;
     return true;
 }
@@ -480,16 +490,27 @@ void FolderDictionaries::prepare(const QString &directory, const std::function<b
             fingerprint += QByteArray::number(source.size()) + ':'
                     + QByteArray::number(source.lastModified().toMSecsSinceEpoch()) + '\n';
         }
-        QFile previous(marker);
-        if (previous.open(QIODevice::ReadOnly) && previous.readAll() == fingerprint
-            && QFile::exists(prefix + ".idx.kobalt")
+        const auto matches = [&fingerprint](const QString &path) {
+            QFile previous(path);
+            return previous.open(QIODevice::ReadOnly) && previous.readAll() == fingerprint;
+        };
+        if (matches(marker) && QFile::exists(prefix + ".idx.kobalt")
             && (!QFile::exists(prefix + ".syn") || QFile::exists(prefix + ".syn.kobalt")))
             continue;
-        previous.close();
+        // Scanning a large index is slow; do it once for files it rejects.
+        const auto failure = file + ".kobalt-failed";
+        if (matches(failure))
+            continue;
         QFile::remove(marker);
         QString error;
-        if (!StarDict::prepare(info.path(), info.completeBaseName(), &error, cancelled))
+        bool rejected = false;
+        if (!StarDict::prepare(info.path(), info.completeBaseName(), &error, cancelled, {},
+                               &rejected)) {
+            if (rejected)
+                storage::writeFileAtomically(failure, fingerprint, "dictionary-failed-write");
             continue;
+        }
+        QFile::remove(failure);
         // Without the marker the folder is only prepared again next time.
         storage::writeFileAtomically(marker, fingerprint, "dictionary-ready-write");
     }
