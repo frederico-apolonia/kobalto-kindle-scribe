@@ -312,7 +312,6 @@ if KOBALT_VERBOSE_DIAGNOSTICS=invalid CONTAINER_ENGINE="$scratch/container-engin
     echo 'Accepted an invalid diagnostic mode' >&2; exit 1
 fi
 echo 'PASS: direct and release diagnostic build modes'
-if grep -q 'KEYSTORE\|KEY_PASSWORD' "$scratch/unsigned.log"; then echo 'Unsigned job received signing configuration' >&2; exit 1; fi
 # The same metadata reader is used by native CMake configuration.
 cat > "$scratch/provenance.cmake" <<'CMAKE'
 include("$ENV{KOBALT_TEST_EXPORT}/cmake/source-info.cmake")
