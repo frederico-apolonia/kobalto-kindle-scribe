@@ -4,6 +4,7 @@
 #include "storage/reader_storage.h"
 #include <QCryptographicHash>
 #include <QFile>
+#include <QJsonDocument>
 #include <QSet>
 #include <QSqlQuery>
 #include <QSqlError>
