@@ -1,4 +1,5 @@
 #include "device.h"
+#include "support/main_thread.h"
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <csignal>
 #include <unistd.h>
+#include <utility>
 
 namespace kobalt::kindle {
 namespace {
@@ -14,12 +16,21 @@ constexpr int maximumWarmth = 24;
 constexpr auto powerEvents =
         "goingToScreenSaver,outOfScreenSaver,wakeupFromSuspend,readyToSuspend,charging,notCharging";
 
-// Short synchronous call: powerd answers in milliseconds; a hung call is cut off after 3 s.
+// A hung call is cut off after this long.
+constexpr int lipcMilliseconds = 3000;
+
+QStringList setArguments(const char *name, int level)
+{
+    return { QStringLiteral("-i"), powerd, QString::fromLatin1(name), QString::number(level) };
+}
+
+// Waits for the tool: only for startup and exit, when no input can arrive.
 bool lipc(const QString &program, const QStringList &arguments, QString *output = nullptr)
 {
+    mainthread::blocking("kindle-lipc");
     QProcess process;
     process.start(program, arguments);
-    if (!process.waitForFinished(3000)) {
+    if (!process.waitForFinished(lipcMilliseconds)) {
         process.kill();
         process.waitForFinished(500);
         return false;
@@ -107,21 +118,37 @@ Device::Device(DeviceCommands commands, QObject *parent)
 {
     int value = 0;
     if (read("flIntensity", &value))
-        brightness_.initial = brightness_.current = value;
+        brightness_.initial = brightness_.current = brightness_.written = value;
     if (read("flMaxIntensity", &value) && value > 0)
         maximumBrightness = value;
     if (read("currentAmberLevel", &value))
-        warmth_.initial = warmth_.current = value;
+        warmth_.initial = warmth_.current = warmth_.written = value;
     qInfo("kindle light: brightness %d/%d warmth %d", brightness_.current, maximumBrightness,
           warmth_.current);
     // The gauge needs a moment to follow the charger, and a loose cable can plug and unplug several times.
     chargerSettled.setSingleShot(true);
     chargerSettled.setInterval(1500);
     connect(&chargerSettled, &QTimer::timeout, this, &Device::batteryChanged);
+    writeTimeout.setSingleShot(true);
+    writeTimeout.setInterval(lipcMilliseconds);
+    connect(&writeTimeout, &QTimer::timeout, &writer, &QProcess::kill);
+    connect(&writer, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        writeFinished(status == QProcess::NormalExit && code == 0);
+    });
+    // Queued: start() can report this before it returns, and the next write starts the same process.
+    connect(
+            &writer, &QProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart)
+                    writeFinished(false);
+            },
+            Qt::QueuedConnection);
 }
 
 Device::~Device()
 {
+    // No input is left to hold up: wait for powerd, so that the levels are back before the process ends.
+    const mainthread::AllowBlocking allow("application quits");
     stopping = true;
     if (events.state() != QProcess::NotRunning) {
         // lipc-wait-event leaves a second process of its own behind; the group takes both.
@@ -132,11 +159,16 @@ Device::~Device()
             events.waitForFinished(1000);
         }
     }
+    // The write on its way must land first, or it could undo the restore.
+    if (writing && !writer.waitForFinished(lipcMilliseconds)) {
+        writer.kill();
+        writer.waitForFinished(500);
+    }
+    if (writing)
+        writing->failed = true;
     for (const Light *light : { &brightness_, &warmth_ }) {
-        if (light->changed && light->initial >= 0
-            && !lipc(commands.set,
-                     { QStringLiteral("-i"), powerd, QString::fromLatin1(light->name),
-                       QString::number(light->initial) }))
+        if (light->initial >= 0 && (light->failed || light->written != light->initial)
+            && !lipc(commands.set, setArguments(light->name, light->initial)))
             qWarning("kindle light: could not restore %s", light->name);
     }
 }
@@ -193,16 +225,43 @@ bool Device::write(Light &light, int level, int maximum)
 {
     if (light.initial < 0)
         return false;
-    level = std::clamp(level, 0, maximum);
-    if (level == light.current)
-        return true;
-    if (!lipc(commands.set,
-              { QStringLiteral("-i"), powerd, QString::fromLatin1(light.name),
-                QString::number(level) }))
-        return false;
-    light.current = level;
-    light.changed = light.current != light.initial || light.changed;
+    light.current = std::clamp(level, 0, maximum);
+    writeNext();
     return true;
+}
+
+// A drag changes the level faster than powerd takes it, so only the latest level is sent.
+void Device::writeNext()
+{
+    if (writing || stopping)
+        return;
+    for (Light *light : { &brightness_, &warmth_ }) {
+        if (light->current == light->written)
+            continue;
+        writing = light;
+        sending = light->current;
+        writeTimeout.start();
+        writer.start(commands.set, setArguments(light->name, sending));
+        return;
+    }
+}
+
+void Device::writeFinished(bool ok)
+{
+    if (!writing)
+        return;
+    Light &light = *std::exchange(writing, nullptr);
+    writeTimeout.stop();
+    if (ok) {
+        light.written = sending;
+    } else {
+        qWarning("kindle light: could not set %s", light.name);
+        light.failed = true;
+        // Show what powerd has, unless a newer level is waiting.
+        if (light.current == sending)
+            light.current = light.written;
+    }
+    writeNext();
 }
 
 int Device::brightness() const
@@ -225,10 +284,8 @@ int Device::setWarmth(int level)
 
 void Device::commitLight()
 {
-    for (Light *light : { &brightness_, &warmth_ }) {
-        light->changed = false;
+    for (Light *light : { &brightness_, &warmth_ })
         light->initial = light->current;
-    }
 }
 
 void Device::startLifecycle()

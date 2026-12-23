@@ -22,7 +22,7 @@ class Device final : public QObject
     Q_OBJECT
 public:
     explicit Device(DeviceCommands commands, QObject *parent = nullptr);
-    // Puts back the light levels found at startup, except those a gesture or a save committed.
+    // Puts back the light levels found at startup, except those a gesture or a save committed. Waits for powerd.
     ~Device() override;
 
     // Read from /sys/class/power_supply on each call.
@@ -37,7 +37,8 @@ public:
 
     int warmth() const { return warmth_.current; }
 
-    // Return the level now set, or -1 when powerd did not take it.
+    // Return the level asked for, or -1 without a light. powerd takes it later, without the caller waiting; a level
+    // it refuses is undone.
     int setBrightness(int percent);
     int setWarmth(int level);
     // Keep the levels now set: the destructor restores nothing.
@@ -72,13 +73,16 @@ private:
     struct Light
     {
         const char *name;
-        int initial = -1;
-        int current = -1;
-        bool changed = false;
+        int initial = -1; // Restored at exit.
+        int current = -1; // Asked for last.
+        int written = -1; // Taken by powerd last.
+        bool failed = false; // A write failed, so powerd's level is not certain.
     };
 
     bool read(const char *name, int *value) const;
     bool write(Light &light, int level, int maximum);
+    void writeNext();
+    void writeFinished(bool ok);
     void startListener();
     void readEvents();
     void powerEvent(const QByteArray &line);
@@ -87,6 +91,11 @@ private:
     Light brightness_{ "flIntensity" };
     Light warmth_{ "currentAmberLevel" };
     int maximumBrightness = 24;
+    // At most one lipc-set-prop runs at a time.
+    QProcess writer;
+    QTimer writeTimeout;
+    Light *writing = nullptr;
+    int sending = 0;
     QProcess events;
     QByteArray pending;
     QTimer restart, chargerSettled;

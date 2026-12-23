@@ -79,7 +79,7 @@ else()
         target_include_directories(kindle-device-test PRIVATE "${host_dir}" "${source}")
         target_compile_definitions(kindle-device-test PRIVATE KOBALT_KINDLE_NATIVE_TESTING)
         target_compile_options(kindle-device-test PRIVATE -Wall -Wextra -Werror)
-        target_link_libraries(kindle-device-test PRIVATE Qt6::Widgets)
+        target_link_libraries(kindle-device-test PRIVATE Qt6::Widgets kobalt_support)
         add_test(NAME kindle.device COMMAND "${CMAKE_COMMAND}" "-DAPP=$<TARGET_FILE:kindle-device-test>"
             "-DBUILD=${CMAKE_BINARY_DIR}" -P "${kindle_build}/run-device-test.cmake")
         set_tests_properties(kindle.device PROPERTIES TIMEOUT 15)

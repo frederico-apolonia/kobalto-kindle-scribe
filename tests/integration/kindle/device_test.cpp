@@ -1,4 +1,5 @@
 #include "device.h"
+#include "support/main_thread.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -81,12 +82,27 @@ int main(int argc, char **argv)
     escaped.replace('\'', "'\\''");
     const auto prefix = ("#!/bin/sh\nroot='" + escaped + "'\n").toUtf8();
     write(root + "/get", prefix + "cat \"$root/$2\"\n", true);
-    write(root + "/set", prefix + "printf '%s\\n' \"$4\" > \"$root/$3\"\n", true);
+    // Holds a write while "hold" exists, refuses it while "refuse" exists, and notes overlapping ones.
+    write(root + "/set",
+          prefix
+                  + "mkdir \"$root/busy\" 2>/dev/null || echo overlap >> \"$root/writes\"\n"
+                    "tries=0\n"
+                    "while [ -e \"$root/hold\" ] && [ $tries -lt 500 ]; do sleep 0.01; "
+                    "tries=$((tries+1)); done\n"
+                    "if [ -e \"$root/refuse\" ]; then rmdir \"$root/busy\"; exit 1; fi\n"
+                    "printf '%s\\n' \"$4\" > \"$root/$3\"\n"
+                    "echo \"$3 $4\" >> \"$root/writes\"\n"
+                    "rmdir \"$root/busy\"\n",
+          true);
     write(root + "/events",
           "#!/bin/sh\nprintf 'goingToScreenSaver 2\\nwakeupFromSuspend 2\\noutOfScreenSaver 2\\n"
           "charging\\n'\nexec sleep 30\n",
           true);
     const DeviceCommands commands{ root + "/get", root + "/set", root + "/events" };
+
+    const auto level = [&](const char *name) { return read(root + '/' + name); };
+    const auto hold = [&] { write(root + "/hold", ""); };
+    const auto release = [&] { check(QFile::remove(root + "/hold"), "Release the writes"); };
 
     auto device = std::make_shared<Device>(commands);
     check(device->hasLight() && device->hasWarmth() && device->brightness() == 75
@@ -94,21 +110,59 @@ int main(int argc, char **argv)
           "Initial light readback");
     {
         auto light = makeLight(device);
+        int blocked = 0;
+        const kobalt::mainthread::Interaction reading([] { return true; });
+        kobalt::mainthread::setViolationHandler([&](const char *) { ++blocked; });
+        hold();
+        QElapsedTimer elapsed;
+        elapsed.start();
         // The slider begins the gesture again on every step.
         check(light->beginGesture() && light->setGestureLevel(50) == 50 && light->beginGesture()
-                      && light->setGestureLevel(25) == 25 && read(root + "/flIntensity") == "6",
-              "Brightness steps did not reach powerd");
+                      && light->setGestureLevel(25) == 25 && light->setGestureLevel(100) == 100
+                      && light->setWarmth(12) == 12 && light->brightness() == 100,
+              "A level was not taken while powerd was busy");
+        check(elapsed.elapsed() < 1000 && blocked == 0, "A light change waited for powerd");
+        kobalt::mainthread::setViolationHandler({});
+        release();
+        check(wait([&] { return level("currentAmberLevel") == "12"; })
+                      && level("writes") == "flIntensity 12\nflIntensity 24\ncurrentAmberLevel 12",
+              "Waiting brightness steps must collapse into the latest one");
         light->finishGesture(false);
-        check(read(root + "/flIntensity") == "18" && light->brightness() == 75,
+        check(light->brightness() == 75 && wait([&] { return level("flIntensity") == "18"; }),
               "A cancelled gesture did not restore the level from before it");
         check(light->beginGesture() && light->setGestureLevel(50) == 50, "Commit setup");
         light->finishGesture(true);
-        check(light->setWarmth(12) == 12 && read(root + "/currentAmberLevel") == "12",
-              "Warmth did not reach powerd");
+        check(light->setWarmth(8) == 8, "Uncommitted warmth");
+    }
+    // Exit while a write is still on its way.
+    device.reset();
+    check(level("flIntensity") == "12" && level("currentAmberLevel") == "12",
+          "Exit must keep committed levels and restore the others");
+
+    device = std::make_shared<Device>(commands);
+    {
+        auto light = makeLight(device);
+        hold();
+        // powerd is still busy with 100% when 25% is committed.
+        check(light->beginGesture() && light->setGestureLevel(100) == 100
+                      && light->setGestureLevel(25) == 25,
+              "Pending commit setup");
+        light->finishGesture(true);
+        check(light->beginGesture() && light->setGestureLevel(75) == 75, "Uncommitted setup");
+        release();
     }
     device.reset();
-    check(read(root + "/flIntensity") == "12" && read(root + "/currentAmberLevel") == "4",
-          "Exit must keep committed levels and restore the others");
+    check(level("flIntensity") == "6", "A committed level still on its way was lost at exit");
+
+    device = std::make_shared<Device>(commands);
+    write(root + "/refuse", "");
+    check(device->setBrightness(100) == 100 && wait([&] { return device->brightness() == 25; })
+                  && level("flIntensity") == "6",
+          "A level powerd refused must not be shown");
+    check(QFile::remove(root + "/refuse"), "Accept writes again");
+    device.reset();
+    check(level("flIntensity") == "6" && !level("writes").contains("overlap"),
+          "Writes must not overlap");
 
     device = std::make_shared<Device>(commands);
     QByteArray transitions;
