@@ -39,7 +39,7 @@ Saving a highlight immediately before sleep finishes the accepted save before ha
   - If the last book or its choice cannot be read, Kobalt uses the neutral screen until it can verify the choice. This requires Kobalt to remain installed and enabled; older builds and another reader do not apply the choice.
 
 - On Kobo and Tolino, Settings > System > Sleep screen while reading opens the Lock screen gallery. It shows four previews per page with the current book and reading progress. Tap a preview to save it and close the gallery.
-- The first page offers **Stock** on Kobo and Tolino, followed by Custom, Reading page and Bookmark. On Kindle, Custom comes first.
+- The first page offers **Stock** on Kobo, Tolino and Kindle, followed by Custom, Reading page and Bookmark.
   - The setting also applies outside the reader, such as on Home and in My Books, when Kobalt opened Nickel's last-read book. Nickel chooses the book from its in-memory library. If it chooses an unread or finished book, Kobalt still honors that book’s privacy setting. A public unread or finished book uses Nickel’s screen.
   - Outside the reader, Kobalt keeps the current portrait direction, including upside down. From landscape, it uses upright portrait. If the device powers off while asleep, the power-off screen keeps the same direction.
   - Kobalt then draws the screen at sleep or power-off from current data: the book's saved position for its status, Nickel's progress, title, author and full-size cover, and the wallpaper folder.

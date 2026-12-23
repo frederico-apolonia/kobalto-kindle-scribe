@@ -41,21 +41,21 @@ int main(int argc, char **argv)
         fprintf(stderr, "fbguard: fbink_open failed: %d\n", framebuffer_fd);
         return 3;
     }
-    FBInkConfig config = {0};
+    FBInkConfig config = { 0 };
     config.is_quiet = true;
     if (fbink_init(framebuffer_fd, &config) < 0) {
         fprintf(stderr, "fbguard: fbink_init failed\n");
         fbink_close(framebuffer_fd);
         return 4;
     }
-    struct fb_fix_screeninfo fixed = {0};
+    struct fb_fix_screeninfo fixed = { 0 };
     if (ioctl(framebuffer_fd, FBIOGET_FSCREENINFO, &fixed) < 0 || fixed.smem_len == 0) {
         perror("fbguard: FBIOGET_FSCREENINFO");
         fbink_close(framebuffer_fd);
         return 5;
     }
-    unsigned char *mapping = mmap(NULL, fixed.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED,
-                                  framebuffer_fd, 0);
+    unsigned char *mapping =
+            mmap(NULL, fixed.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, framebuffer_fd, 0);
     if (mapping == MAP_FAILED) {
         perror("fbguard: mmap");
         fbink_close(framebuffer_fd);

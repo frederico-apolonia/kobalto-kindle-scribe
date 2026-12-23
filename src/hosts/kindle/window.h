@@ -2,9 +2,9 @@
 #include "hosts/shared/reader_lifecycle_controller.h"
 #include "library/library_store.h"
 #include <QWidget>
+#include <functional>
 
 class QStackedWidget;
-class QPushButton;
 class QLabel;
 
 namespace kobalt::shell {
@@ -15,24 +15,11 @@ class WidgetCanvas;
 namespace kobalt::kindle {
 class Device;
 
-class Splash final : public QWidget
-{
-public:
-    enum class Mode { Starting, Returning, Restarting };
-
-    explicit Splash(Mode mode, QWidget *parent = nullptr) : QWidget(parent), mode(mode) { }
-
-protected:
-    void paintEvent(QPaintEvent *) override;
-
-private:
-    Mode mode;
-};
-
 class Window final : public QWidget
 {
     Q_OBJECT
 public:
+    // Books are only read, from `libraryRoot`.
     Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder, QString libraryRoot);
     ~Window() override;
     void openBook(const QString &path, const QString &position = {},
@@ -45,15 +32,13 @@ public:
 
     bool idle() const { return controller.idle(); }
 
-    bool deviceFailed() const { return deviceFailure; }
-
     bool libraryContains(const QString &path) const;
-    void setPreview(bool enabled);
     void startDeviceLifecycle();
+    // Runs a line of lipc-wait-event output without a power event, for KOBALT_KINDLE_SLEEP and the checks.
+    void simulatePowerEvent(const QByteArray &line);
 #ifdef KOBALT_KINDLE_NATIVE_TESTING
     shell::WidgetCanvas *readerCanvas() const { return canvas; }
 
-    void simulatePowerEvent(const QByteArray &event);
     void simulateBattery(int percent, bool charging);
 #endif
 signals:
@@ -68,24 +53,28 @@ protected:
 
 private:
     std::shared_ptr<Device> device;
+    storage::Paths paths;
     // The controller can return orientation to the host during destruction.
     QPointer<QStackedWidget> stack;
     ReaderLifecycleController controller;
     library::Store store;
-    QString openedKey, libraryRoot, pendingOpen, pendingPosition, pendingFingerprint;
+    QString openedKey, libraryRoot;
     shell::StartScreen *start;
     shell::WidgetCanvas *canvas;
     QLabel *sleepView, *retirementView;
-    QTimer standby;
-    bool closing = false, failed = false;
-    bool deviceFailure = false;
-    bool exitFramePending = false, exitFrameReady = false;
-    bool preview = false;
-    int readerAngle = 0;
+    // The reader that sleepReader() put to sleep, until the device wakes.
+    QPointer<ReaderWindow> sleptReader;
+    bool closing = false, failed = false, layoutRepairPending = false;
+    // The battery state the library's sleep screen shows.
+    BatteryStatus sleepBattery;
     QSize readerPixels() const;
-    void sizeCanvas();
+    void installLibrarySettings();
+    // A change to the file that every book's settings share. The rest of the file stays as it was.
+    void editPreferences(const std::function<void(QJsonObject &)> &edit);
+    void sleepReader();
     void sleepingChanged(bool sleeping);
-    QImage librarySleepFrame() const;
+    void refreshLibrarySleepBattery();
+    QImage librarySleepFrame(const BatteryStatus &battery) const;
     void updateSleepView();
 };
 } // namespace kobalt::kindle

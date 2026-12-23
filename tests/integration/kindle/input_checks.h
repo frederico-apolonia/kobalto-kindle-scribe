@@ -3,8 +3,6 @@
 class QString;
 
 namespace kobalt {
-class ReaderWindow;
-class ReaderRefreshPage;
 struct ReaderIntegrations;
 
 namespace kindle {
@@ -15,8 +13,7 @@ bool checkLibraryInput(Window &window);
 bool checkLibrarySleep(Window &window, const QString &book);
 bool checkLibraryRescan(Window &window, const QString &book);
 bool requestLibraryExit(Window &window);
-bool openReaderSettings(ReaderWindow &reader);
-bool checkReaderRotation(Window &window, ReaderRefreshPage &page);
 bool checkReaderInput(Window &window);
+bool checkReaderSleep(Window &window, const QString &config);
 } // namespace kindle
 } // namespace kobalt

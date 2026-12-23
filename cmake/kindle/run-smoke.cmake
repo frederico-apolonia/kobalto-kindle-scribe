@@ -11,30 +11,26 @@ file(COPY_FILE "${ROOT}/tests/fixtures/trevelyans-type-tester.kepub.epub" "${boo
 string(SHA256 book_key "file://${book}")
 set(legacy "${profile}/data/config/${book_key}.json")
 set(settings "${profile}/data/config/reader-settings.json")
-if(NOT FRESH)
+if(NOT VARIANT STREQUAL "fresh")
     file(MAKE_DIRECTORY "${profile}/data/config")
     file(WRITE "${settings}" "{\"schema\":1,\"sleep_screen\":\"cover\",\"sleep_tile\":\"none\",\"sleep_design\":\"cover\"}")
     file(WRITE "${legacy}" "{\"schema\":1,\"book\":\"file://${book}\",\"kindle_migration_probe\":{\"preserve\":true}}")
     set(migration KOBALT_KINDLE_MIGRATION_CHECK=1)
 endif()
-if(PREVIEW)
-    set(preview --preview)
-endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env "QT_QPA_PLATFORM=minimal:enable_fonts:freetype" "TMPDIR=${profile}/tmp"
-    ${migration} "KOBALT_KINDLE_RESCAN_BOOK=${ROOT}/tests/fixtures/kobalt-benchmark.kepub.epub"
-    "${APP}" ${preview} --smoke-test --profile "${profile}/data" --library "${library}"
+    "KOBALT_HOME=${profile}" ${migration} "KOBALT_KINDLE_RESCAN_BOOK=${ROOT}/tests/fixtures/kobalt-benchmark.kepub.epub"
+    "${APP}" --smoke-test --profile "${profile}/data" --library "${library}"
     --book "${book}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 80)
 if(result STREQUAL "0" AND (NOT EXISTS "${profile}/data/config/kobalt.sqlite" OR EXISTS "${legacy}"))
     set(result "SQLite migration did not publish the database and archive the JSON source")
 endif()
-if(FRESH AND result STREQUAL "0")
+if(VARIANT STREQUAL "fresh" AND result STREQUAL "0")
     file(READ "${settings}" preferences)
     string(JSON preset ERROR_VARIABLE missing GET "${preferences}" header_footer)
     string(JSON custom ERROR_VARIABLE no_custom GET "${preferences}" header_footer_custom)
-    string(JSON sleep GET "${preferences}" sleep_screen)
-    if((NOT missing AND NOT preset STREQUAL "default") OR NOT no_custom OR NOT sleep STREQUAL "cover")
-        set(result "A new Kindle profile must use the default header and footer and the cover sleep screen")
+    if((NOT missing AND NOT preset STREQUAL "default") OR NOT no_custom)
+        set(result "A new Kindle profile must use the default header and footer")
     endif()
 endif()
 file(REMOVE_RECURSE "${profile}")

@@ -5,7 +5,7 @@
 #   /mnt/us/kobalt-dev   development install ("Kobalto Dev" in the Library), with its own state and log.
 #   /mnt/us/kobalt-prev  the app files `promote` replaced, kept for `rollback`.
 #
-# Usage: platforms/kindle/deploy.sh <command>
+# Usage: cmake/kindle/deploy.sh <command>
 #   init-dev   create the development install from the reading one (app files and a copy of its state) and its
 #              Library entry. Run once.
 #   dev        install the build in $KINDLE_PACKAGE into the development install.
@@ -28,7 +28,7 @@ PREV=/mnt/us/kobalt-prev
 DOCUMENTS=/mnt/us/documents
 # What belongs to the program, as opposed to its state (state/ and kobalt.log).
 APP_ITEMS="kobalt kobalt.sh fbguard qt.conf assets lib plugins"
-HERE=$(cd "$(dirname "$0")" && pwd)
+LAUNCHER=$(cd "$(dirname "$0")/../../src/hosts/kindle/launcher" && pwd)
 
 remote() {
     ssh -p "$PORT" -o ConnectTimeout=10 "$HOST" "$@"
@@ -49,7 +49,7 @@ init-dev)
     remote "[ ! -e $DEV ]" || { echo "deploy: $DEV exists already" >&2; exit 1; }
     remote "cp -a $READING $DEV && rm -f $DEV/kobalt.log"
     # scp on the Kindle (Dropbear) does not take a space in the remote name, so rename afterwards.
-    send "$HERE/package/library-entry-dev.sh" "$HOST:$DOCUMENTS/Kobalt-Dev.tmp"
+    send "$LAUNCHER/Kobalt-Dev.sh" "$HOST:$DOCUMENTS/Kobalt-Dev.tmp"
     remote "mv $DOCUMENTS/Kobalt-Dev.tmp '$DOCUMENTS/Kobalt Dev.sh'"
     echo "deploy: created $DEV and its Library entry"
     ;;
@@ -59,10 +59,10 @@ dev)
     require_idle
     remote "rm -rf $DEV/.incoming && mkdir -p $DEV/.incoming/plugins/platforms"
     send "$KINDLE_PACKAGE/kobalt" "$KINDLE_PACKAGE/kobalt.sh" "$KINDLE_PACKAGE/fbguard" "$KINDLE_PACKAGE/assets" "$HOST:$DEV/.incoming/"
-    send "$KINDLE_PACKAGE/plugins/platforms/libqkindlefb.so" "$HOST:$DEV/.incoming/plugins/platforms/"
+    send "$KINDLE_PACKAGE/plugins/platforms/libqkindle.so" "$HOST:$DEV/.incoming/plugins/platforms/"
     remote "cd $DEV && rm -rf assets && mv .incoming/assets assets && mv .incoming/kobalt .incoming/kobalt.sh .incoming/fbguard . \
-        && mv .incoming/plugins/platforms/libqkindlefb.so plugins/platforms/libqkindlefb.so \
-        && chmod +x kobalt kobalt.sh fbguard && rm -rf .incoming && md5sum kobalt kobalt.sh plugins/platforms/libqkindlefb.so"
+        && mv .incoming/plugins/platforms/libqkindle.so plugins/platforms/libqkindle.so && rm -f plugins/platforms/libqkindlefb.so \
+        && chmod +x kobalt kobalt.sh fbguard && rm -rf .incoming && md5sum kobalt kobalt.sh plugins/platforms/libqkindle.so"
     ;;
 seed-dev)
     require_idle

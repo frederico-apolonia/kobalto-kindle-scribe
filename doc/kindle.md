@@ -4,7 +4,7 @@ Kobalto is a fork of [Kobalt by Nico Verbruggen](https://github.com/nicoverbrugg
 
 An unofficial standalone port of the Kobalt reader to a jailbroken Kindle Scribe. It was built and verified on a Scribe (2022, Bellatrix3 / MediaTek, ARMv7 hard-float, glibc 2.35) running firmware 5.18.6. Other Kindles are untested. Kobalto installs beside KOReader, never replaces or patches it, and does not depend on it.
 
-The port is its own platform under `platforms/kindle/`. It reuses the shared reader, library and interface code and adds the pieces a Kindle needs: a display and input plugin, a launcher that takes the screen from the Amazon UI and always gives it back, a front-light and battery adapter and a sleep screen. The reader, library, keyboard and build rules are upstream's: this host sits on `src/hosts/shared` and `cmake/reader_device.cmake`, as the other hosts do.
+The host lives in `src/hosts/kindle/`. It reuses the shared reader, library and interface code and adds the pieces a Kindle needs: a display and input plugin, a launcher that takes the screen from the Amazon UI and always gives it back, a front-light, battery and power adapter and a sleep screen. The reader, library, keyboard and build rules are upstream's: this host sits on `src/hosts/shared` and `cmake/reader_device.cmake`.
 
 ## What works
 
@@ -15,24 +15,28 @@ The port is its own platform under `platforms/kindle/`. It reuses the shared rea
 - Battery percentage and charging state, in the reader's menu, in the header and footer fields and in the library's header, next to the clock.
 - A Settings page in the library (More > Settings) with the front light, dark mode and the sleep screen choices, so none of them needs a book to be open.
 - An on-screen keyboard for the library search and the in-book search: upstream's widget keyboard (`ui::makeWidgetKeyboard`), with letters, symbols and accented letters.
-- A sleep screen (book cover, or the dimmed page, with progress and battery) that stays on the panel while the device sleeps. Plugging the charger in or out while it sleeps redraws its status tile (Charging, the level, or Charged).
+- A sleep screen (book cover, or the dimmed page, with progress and battery) that stays on the panel while the device sleeps, from a book or from the library. Plugging the charger in or out while it sleeps redraws its status tile (Charging, the level, or Charged).
 - Images are sized like KOReader's: CSS lengths use 160 ppi (`KOBALT_KINDLE_CSS_DPI`).
+- A periodic screen refresh while reading (Settings > Display > Refresh the screen), and KOSync on sleep and wake.
+- Annotation export, to `state/config/exports/`.
 - HTTPS. Qt links OpenSSL 3.5 and trusts the Kindle's own CA bundle (`/etc/ssl/certs/ca-certificates.crt`). A fetch of `github.com`, `example.com` and `letsencrypt.org` succeeds. The KOReader sync client builds with TLS; it has not been tried against a sync server.
 - Starting from the Library (a script entry with a cover), and exiting back to the Amazon UI.
 
-Not available yet, or not supported: dictionary downloads (the shared download manager is in place and TLS works, but it has not been tried on the device), the browser, page-turn animations, library folder picking (Kobalto reads one folder), and any Kindle other than the Scribe 2022.
+Not available yet, or not supported: dictionary downloads (the shared download manager is in place and TLS works, but it has not been tried on the device), Amazon dictionaries, Wi-Fi control, Wi-Fi and Bluetooth indicators, the browser, page-turn animations, library folder picking (Kobalto reads one folder), and any Kindle other than the Scribe 2022.
 
 ## How it fits together
 
 | Piece | Where | Role |
 | --- | --- | --- |
-| `kobalt` | `platforms/kindle/*.cpp` | The application: window, library, reader, host services. |
-| `libqkindlefb.so` | `platforms/kindle/display/` | A Qt QPA plugin (platform `kindlefb`). Draws the window into the framebuffer through FBInk, decodes the touch, pen and accelerometer devices, and pauses output while the device sleeps. |
-| `fbguard` | `platforms/kindle/display/fbguard.c` | Saves the framebuffer before Kobalto starts and puts it back when it ends. |
-| `kobalt.sh` | `platforms/kindle/package/` | The launcher. See [Takeover and recovery](#takeover-and-recovery). |
-| `library-entry.sh` | `platforms/kindle/package/` | The Library script entry, installed as `Kobalto.sh`. |
+| `kobalt` | `src/hosts/kindle/` | The application: window, library, reader, host services. |
+| `libqkindle.so` | `src/hosts/kindle/qpa/` | A Qt QPA plugin (platform `kindle`). Draws the window into the framebuffer through FBInk and decodes the touch, pen and accelerometer devices. |
+| `fbguard` | `src/hosts/kindle/fbguard.c` | Saves the framebuffer before Kobalto starts and puts it back when it ends. |
+| `kobalt.sh` | `src/hosts/kindle/launcher/launch.sh` | The launcher. See [Takeover and recovery](#takeover-and-recovery). |
+| `library-entry.sh` | `src/hosts/kindle/launcher/Kobalt.sh` | The Library script entry, installed as `Kobalto.sh`. |
 
-Host services (`services.cpp`) supply the clock, battery, light, dictionaries, presentation and sleep screen that the shared reader asks of its host. `sleep_screen.cpp` holds the picture the panel keeps while the device sleeps; for the library it is built by upstream's `shell::librarySleepFrame` (the last opened book, in the chosen design). `display.cpp` answers the shared refresh requests (a clean redraw marks the window for the plugin). `lifecycle.cpp` listens to powerd (`lipc-wait-event`) for sleep and wake. `light_device.cpp` drives the front light through powerd.
+`window.cpp` holds the library, the reader canvas and the sleep picture (for the library it is built by upstream's `shell::librarySleepFrame`: the last opened book, in the chosen design). `services.cpp` supplies what the shared reader asks of its host. `device.cpp` drives the front light through powerd, reads the battery and is the one listener to powerd's power events (`lipc-wait-event`). `display.cpp` answers the shared refresh requests.
+
+The application talks to the plugin through properties of its window: `kobalt.fullRefresh` asks for a flashing refresh, `kobalt.inputBlocked` cancels and ignores touch and pen, and `qpa/sleep_frame.h` freezes the panel on the sleep picture.
 
 Platform differences from the other targets are kept to hooks the shared code already offers, plus these edits to upstream-owned files (keep them small, so the next reorganisation stays cheap):
 
@@ -42,7 +46,7 @@ Platform differences from the other targets are kept to hooks the shared code al
 
 Upstream's own Exit row (`LibraryView::exitApp`) and fixed book folder (a Rescan row instead of the folder pickers) replace what this port once added.
 
-This host is built by `platforms/kindle/CMakeLists.txt`, a small project of its own that includes `cmake/reader_device.cmake`. It builds with the fork's Qt (below), not upstream's pinned kobuild SDK, and does not use upstream's Kindle host in `src/hosts/kindle/`, which targets other models and finger touch only.
+The build is `cmake/targets/kindle.cmake` with the root `kindle` preset. It uses the fork's Qt (below), not the pinned kobuild SDKs. Upstream Kobalt has its own Kindle host under the same names, for other models and finger touch only; this one replaces it. When merging upstream, keep its other-model files deleted.
 
 ## Building
 
@@ -53,32 +57,32 @@ Inputs (paths are yours to choose):
 | Variable | What it is |
 | --- | --- |
 | `KINDLE_SYSROOT` | The sysroot of the koxtoolchain `kindlehf` release (2026.08 was used): `.../arm-kindlehf-linux-gnueabihf/arm-kindlehf-linux-gnueabihf/sysroot`. |
-| `KINDLE_QT` | An empty directory that `sdk/build-qt.sh` fills with `host/` and `install/`. Qt 6.11.3 (the `qtbase` checkout used is `5a1194b2d368e2d72c230205c464b04a2f23eccd`). |
+| `KINDLE_QT` | An empty directory that `cmake/kindle/sdk/build-qt.sh` fills with `host/` and `install/`. Qt 6.11.3 (the `qtbase` checkout used is `5a1194b2d368e2d72c230205c464b04a2f23eccd`). |
 | `KINDLE_QTSENSORS` | Install prefix of `qtsensors` 6.11.3, built against that Qt with the same toolchain file and `QT_HOST_PATH=$KINDLE_QT/host`. The reader's orientation code includes `QOrientationSensor`. |
-| `KINDLE_OPENSSL` | OpenSSL 3.5 (an LTS release; 3.5.9 was used) cross-built for the Kindle by `sdk/build-openssl.sh`, installed into this empty directory. Qt links it for TLS. |
+| `KINDLE_OPENSSL` | OpenSSL 3.5 (an LTS release; 3.5.9 was used) cross-built for the Kindle by `cmake/kindle/sdk/build-openssl.sh`, installed into this empty directory. Qt links it for TLS. |
 | `KINDLE_SYSROOT_LIBS` | An empty directory that step 6 fills with a copy of `KINDLE_SYSROOT` plus zlib and libpng as static libraries. The Kobalto build uses this one as its sysroot. |
 | `KINDLE_FBINK` | A FBInk tree with `Release/libfbink.a` built for the Kindle (revision `13872c0` was used). |
 
-1. Build the builder image: `docker build --platform linux/arm64 -f platforms/kindle/sdk/builder.Dockerfile -t kobalt-kindle-builder platforms/kindle/sdk`. The next steps run in it.
+1. Build the builder image: `docker build --platform linux/arm64 -f cmake/kindle/sdk/builder.Dockerfile -t kobalt-kindle-builder cmake/kindle/sdk`. The next steps run in it.
 2. Build OpenSSL from an unpacked source tree, which installs into the empty `KINDLE_OPENSSL` directory:
 
    ```sh
-   KINDLE_SYSROOT=... KINDLE_OPENSSL_SRC=.../openssl-3.5.9 KINDLE_OPENSSL=... platforms/kindle/sdk/build-openssl.sh
+   KINDLE_SYSROOT=... KINDLE_OPENSSL_SRC=.../openssl-3.5.9 KINDLE_OPENSSL=... cmake/kindle/sdk/build-openssl.sh
    ```
 
    Its default certificate store is `/etc/ssl`, where the Kindle keeps its own CA bundle, so no certificates ship with Kobalto.
-3. Build Qt. `sdk/build-qt.sh` expects the Qt source at `/src`, the output at `/build`, OpenSSL at `/ossl`, the toolchain file at `/toolchain.cmake` and the sysroot at `/kindle-sysroot`:
+3. Build Qt. `cmake/kindle/sdk/build-qt.sh` expects the Qt source at `/src`, the output at `/build`, OpenSSL at `/ossl`, the toolchain file at `/toolchain.cmake` and the sysroot at `/kindle-sysroot`:
 
    ```sh
    docker run --rm --platform linux/arm64 -e JOBS=4 \
      -v $QTSRC:/src:ro -v $KINDLE_QT:/build -v $KINDLE_OPENSSL:/ossl:ro \
-     -v $PWD/platforms/kindle/sdk/toolchain.cmake:/toolchain.cmake:ro \
-     -v $PWD/platforms/kindle/sdk/build-qt.sh:/build-qt.sh:ro \
+     -v $PWD/cmake/kindle/sdk/toolchain.cmake:/toolchain.cmake:ro \
+     -v $PWD/cmake/kindle/sdk/build-qt.sh:/build-qt.sh:ro \
      -v $KINDLE_SYSROOT:/kindle-sysroot:ro \
      kobalt-kindle-builder /build-qt.sh
    ```
 
-   Accessibility must stay on (`-DFEATURE_accessibility=ON`): the shared controls set accessible names. Qt links OpenSSL (`FEATURE_openssl_linked`) and builds its TLS backend as a plugin, `plugins/tls/libqopensslbackend.so`. Re-running the script over an older build without OpenSSL works: it clears Qt's cached OpenSSL test results. Only the `offscreen` and `minimal` QPA plugins are built; the Kindle uses `kindlefb`.
+   Accessibility must stay on (`-DFEATURE_accessibility=ON`): the shared controls set accessible names. Qt links OpenSSL (`FEATURE_openssl_linked`) and builds its TLS backend as a plugin, `plugins/tls/libqopensslbackend.so`. Re-running the script over an older build without OpenSSL works: it clears Qt's cached OpenSSL test results. Only the `offscreen` and `minimal` QPA plugins are built; the Kindle uses the `kindle` plugin built with Kobalto.
 4. Build `qtsensors` into `KINDLE_QTSENSORS`.
 5. Build FBInk's static library for the Kindle:
 
@@ -89,24 +93,24 @@ Inputs (paths are yours to choose):
      CFLAGS='--sysroot=/kindle-sysroot -O2 -pipe -march=armv7-a -mtune=cortex-a7 -mfpu=neon-vfpv4 -mfloat-abi=hard -mthumb'
    ```
 
-   FBInk is GPLv3. It is linked into `libqkindlefb.so` and `fbguard` only, and is not vendored in this repository. A binary distribution of those two files is therefore subject to the GPL.
+   FBInk is GPLv3. It is linked into `libqkindle.so` and `fbguard` only, and is not vendored in this repository. A binary distribution of those two files is therefore subject to the GPL.
 6. Add zlib and libpng to a copy of the sysroot. The Kindle toolchain ships neither (Qt keeps its own copies private), while the Kobo SDK ships both, and the shared dependency build expects to find them with `find_package(PNG)` and `-lz`. The versions are the ones `dependencies/manifest.json` pins (zlib 1.3.1, libpng 1.6.59); Blaze and the other libraries use the zlib of this sysroot and the libpng bundled in the fork's Qt. The toolchain's own sysroot stays untouched:
 
    ```sh
    KINDLE_SYSROOT=... KINDLE_SYSROOT_LIBS=... KINDLE_ZLIB_SRC=.../zlib-1.3.1 KINDLE_PNG_SRC=.../libpng-1.6.59 \
-     platforms/kindle/sdk/build-sysroot-libs.sh
+     cmake/kindle/sdk/build-sysroot-libs.sh
    ```
 7. Build Kobalto, from the repository root, with the sysroot copy as `KINDLE_SYSROOT`:
 
    ```sh
-   KINDLE_SYSROOT=$KINDLE_SYSROOT_LIBS KINDLE_QT=... KINDLE_QTSENSORS=... KINDLE_FBINK=... platforms/kindle/sdk/build.sh
+   KINDLE_SYSROOT=$KINDLE_SYSROOT_LIBS KINDLE_QT=... KINDLE_QTSENSORS=... KINDLE_FBINK=... cmake/kindle/build.sh
    ```
 
-   The container has no Git, so `sdk/build.sh` passes the commit, the build number and the version (`v<target>-nightly.<first-parent count>`) in, and sets `KOBALT_CONTAINER_BUILD_ORIGIN=other` so the build needs no `.env` file. The shared dependency set (Blaze, FreeType and the rest) is built once into `build/dependency-cache/`, keyed by the compiler and SDK, so later builds reuse it; the first run downloads and verifies the sources listed in `dependencies/manifest.json`. The result is `build/kindle/package/`: `kobalt`, `assets/`, `plugins/platforms/libqkindlefb.so`, `fbguard`, `kobalt.sh` and `library-entry.sh`.
+   The container has no Git, so `cmake/kindle/build.sh` passes the commit, the build number and the version (`v<target>-nightly.<first-parent count>`) in, and sets `KOBALT_CONTAINER_BUILD_ORIGIN=other` so the build needs no `.env` file. The shared dependency set (Blaze, FreeType and the rest) is built once into `build/dependency-cache/`, keyed by the compiler and SDK, so later builds reuse it; the first run downloads and verifies the sources listed in `dependencies/manifest.json`. The result is `build/kindle/package/`: `kobalt`, `assets/`, `plugins/platforms/libqkindle.so`, `fbguard`, `kobalt.sh` and `library-entry.sh`.
 
-   On Docker Desktop for Mac, a long build that writes its build tree and the dependency cache to host folders has stalled in the file-sharing layer (the container blocks in the kernel and cannot even be killed until Docker is restarted). Keeping `/out` and `/dependency-cache` on Docker volumes, and copying only `package/` to the host afterwards, avoided it.
+   On Docker Desktop for Mac, a long build that writes its build tree and the dependency cache to host folders has stalled in the file-sharing layer (the container blocks in the kernel and cannot even be killed until Docker is restarted). Set `KINDLE_OUT` and `KINDLE_DEPENDENCY_CACHE` to Docker volume names to keep both off the file share, then copy `package/` out of the volume.
 
-   The `kindle` CMake preset in `platforms/kindle/CMakePresets.json` does the same inside an environment that already has the toolchain (`QT_KINDLE_PATH`, `QT_HOST_PATH`, `QT_KINDLE_SENSORS_PATH`, `FBINK_SOURCE`).
+   The root `kindle` preset does the same inside an environment that already has the toolchain (`KOBALT_KINDLE_QT` for the Kindle Qt install, `KOBALT_KINDLE_QT_HOST`, `KOBALT_KINDLE_QTSENSORS`, `KOBALT_KINDLE_FBINK`). CI does not build the Kindle port.
 
 The package does not contain Qt or OpenSSL. Copy `lib/` (Qt Core, Gui, Widgets, Network, Sql, Sensors, `libssl.so.3` and `libcrypto.so.3` from `KINDLE_OPENSSL`, plus the GCC `libstdc++` and `libgcc_s` that match the compiler), `plugins/sqldrivers/libqsqlite.so` and `plugins/tls/libqopensslbackend.so` from the Qt install next to it, and add a `qt.conf` that points at them.
 
@@ -119,7 +123,7 @@ Install under `/mnt/us/kobalt` (user storage, so it survives firmware updates an
   kobalt  kobalt.sh  fbguard  qt.conf
   assets/
   lib/
-  plugins/platforms/libqkindlefb.so
+  plugins/platforms/libqkindle.so
   plugins/sqldrivers/libqsqlite.so
   plugins/tls/libqopensslbackend.so  (and libqcertonlybackend.so)
 ```
@@ -128,7 +132,7 @@ Make `kobalt`, `kobalt.sh` and `fbguard` executable. Copy `library-entry.sh` to 
 
 Books are read from `/mnt/us/books` (the folder the entry passes as `KOBALT_LIBRARY`). KOReader can open the same folder; each reader keeps its own reading positions. Kobalto never modifies a book. Its own data lives in `/mnt/us/kobalt/state` and its log in `/mnt/us/kobalt/kobalt.log`.
 
-`platforms/kindle/deploy.sh` installs a build over SSH into a reading install and a separate development copy (`/mnt/us/kobalt-dev`) and promotes one to the other; its header describes the commands. It refuses to run while a Kobalto is running.
+`cmake/kindle/deploy.sh` installs a build over SSH into a reading install and a separate development copy (`/mnt/us/kobalt-dev`) and promotes one to the other; its header describes the commands. It refuses to run while a Kobalto is running.
 
 ## Takeover and recovery
 
@@ -140,9 +144,9 @@ If the screen is ever stuck on a frozen UI over SSH: `killall -CONT awesome volu
 
 ## Display, input and sleep
 
-- **Display.** Every flush is submitted as a partial update of its damaged region. A clean redraw (page turns marked clean, wake, leaving the sleep screen) is a flashing full refresh. The window sets the property `kindlefb_full_refresh`, which the plugin consumes on its next flush.
+- **Display.** Every flush is submitted as a partial update of its damaged region. A clean redraw (the reader's periodic refresh, opening and closing a book, image cleanups, wake) is a flashing full refresh.
 - **Touch and pen.** The plugin decodes the touch panel (`pt_mt`), the Wacom digitizer and the accelerometer from `/dev/input`. Touch becomes Qt touch events, which Qt turns into mouse events for the widgets. The pen becomes Qt tablet events and, because the widgets ignore those, also a left-button pointer while the pen touches the glass. Hovering sends nothing, so the panel is not refreshed for a pen that only moves above it.
-- **Sleep.** powerd announces sleep with `goingToScreenSaver`. The application builds the sleep image and submits it as one full refresh; the plugin then pauses all output so nothing draws while the device suspends. The application tells the plugin it paints a sleep picture with the `kindlefb_sleep_screen` application property, and marks the frame with the window property `kindlefb_sleep_ready`. Without that frame, the plugin pauses after four seconds. On wake the plugin resumes with a full refresh and the reader redraws its page.
+- **Sleep.** powerd announces sleep with `goingToScreenSaver`. The application blocks touch and pen, freezes the panel, and runs the reader's sleep path (save, pause, KOSync). It then paints the sleep picture and submits it as one full refresh, after which nothing draws until a change of the picture or wake. With "Page as it is" no picture is painted and the panel keeps the page. On `outOfScreenSaver` the panel is released, the reader wakes and KOSync runs again.
 - **Density.** The panel is 300 ppi. `KOBALT_KINDLE_DPI` (default 390) scales the interface and the reading text together; larger is bigger. `KOBALT_KINDLE_CSS_DPI` (default 160) sets how CSS pixel lengths and images in books convert to pixels; lower makes images smaller.
 
 ## Configuration
@@ -158,7 +162,7 @@ Set these in the environment of `kobalt.sh` (the library entry sets `KOBALT_LIBR
 
 ## Testing without the panel
 
-Nothing below touches the display or the Amazon UI. Run `kobalt` directly with `LD_LIBRARY_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH`, `QT_PLUGIN_PATH` and `QT_QPA_PLATFORM=kindlefb`, plus:
+Nothing below touches the display or the Amazon UI. Run `kobalt` directly with `LD_LIBRARY_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH`, `QT_PLUGIN_PATH` and `QT_QPA_PLATFORM=kindle`, plus:
 
 | Variable | Effect |
 | --- | --- |
@@ -166,15 +170,27 @@ Nothing below touches the display or the Amazon UI. Run `kobalt` directly with `
 | `KOBALT_KINDLE_REPLAY=<dir>` | Plays raw `struct input_event` captures (`event1.bin` accelerometer, `event2.bin` pen, `event3.bin` touch) instead of reading `/dev/input`. |
 | `KOBALT_KINDLE_OPEN=<epub>` | Opens a book three seconds after start. |
 | `KOBALT_KINDLE_EXIT_AFTER=<s>` | Exits after that many seconds. |
-| `KOBALT_KINDLE_TYPE=<text>` | Taps the text out on the keyboard, in the library search or, with `KOBALT_KINDLE_OPEN`, the book search. `<shift>`, `<back>`, `<space>`, `<enter>`, `<?123>`, `<abc>`, `<áé>`, `<dismiss>` and `<submit>` name other keys and actions. |
 | `KOBALT_KINDLE_CLICK=<ms>:<name>[,<ms>:<name>...]` | Taps the visible button with that object name at each time (a name starting with `*` is clicked even while hidden, such as `*rrSettings` for the reader's toolbar) (for example `libraryMore`, `libraryMoreSettings`, `librarySettingsBack`, `librarySetting_sleep`). |
 | `KOBALT_KINDLE_CLOSE=<ms>` | Closes the open book that long after start, as the back button does. |
 | `KOBALT_KINDLE_SLEEP=<ms>[,<ms>]` | Runs the sleep path that long after start, and the wake path at the second time. |
+| `KOBALT_KINDLE_LIFECYCLE=1` | Listens to powerd although a dry run or a replay is on. |
 | `KOBALT_KINDLE_TLSCHECK=<url>` | Fetches the URL once 1.5 seconds after start, logs the TLS library, the number of trusted CAs, the result and any certificate errors, then exits. |
 | `KOBALT_KINDLE_TRACE=1` | Logs touch, mouse and tablet events (each touch with its raw and logical position), and the battery reading. |
 | `KOBALT_KINDLE_ACCEL=U\|D` | Forces the start-up orientation (portrait or inverted portrait, relative to the panel) instead of working it out from the accelerometer. |
 
-Run these on the device from a copy in `/tmp` if Kobalto is also running live, because a running executable cannot be replaced. Keep `/tmp` in mind: it is a 64 MB RAM disk shared with the system.
+### Host checks
+
+The application, without the plugin, also builds with the desktop Qt. The checks open, turn, save and reopen a book, sleep and wake, and drive the front light and power events against stand-ins for powerd's tools:
+
+```sh
+cmake --preset kindle-native -DCMAKE_PREFIX_PATH="$HOME/Qt/6.11.3/macos"
+cmake --build --preset kindle-native
+ctest --preset kindle-native
+```
+
+They do not exercise the plugin, the panel or the launcher.
+
+Run the dry runs above on the device from a copy in `/tmp` if Kobalto is also running live, because a running executable cannot be replaced. Keep `/tmp` in mind: it is a 64 MB RAM disk shared with the system.
 
 ## Things the device taught us
 
@@ -191,5 +207,4 @@ Run these on the device from a copy in `/tmp` if Kobalto is also running live, b
 - The first scan of a newly added folder crashed twice during development and could not be reproduced afterwards. A crash now leaves a backtrace in `kobalt.log`.
 - One earlier session hung until the device was rebooted. The cause is unknown.
 - Suspend with a finger or the pen down, ten consecutive sleep cycles, the cover (hall sensor) event and USB with Kobalto running were not exercised.
-- The sleep screen exists only inside a book. With the library open, the screen is left as it is.
 - The device's SSH server from KOReader is a passwordless root shell on the local network. Turn it off when not developing.

@@ -144,7 +144,9 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "QT_HOST_PATH": "$env{KOBALT_KINDLE_QT_HOST}",
-        "CMAKE_INSTALL_PREFIX": "${sourceDir}/build/kindle/package/kobalt",
+        "QT_ADDITIONAL_PACKAGES_PREFIX_PATH": "$env{KOBALT_KINDLE_QTSENSORS}",
+        "QT_NO_PRIVATE_MODULE_WARNING": "ON",
+        "FBINK_SOURCE": "$env{KOBALT_KINDLE_FBINK}",
         "KOBALT_TARGET": "kindle"
       }
     },
@@ -377,7 +379,10 @@
     {
       "name": "kindle",
       "configurePreset": "kindle",
-      "jobs": 2
+      "jobs": 2,
+      "targets": [
+        "package"
+      ]
     },
     {
       "name": "kindle-native",

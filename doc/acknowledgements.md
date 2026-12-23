@@ -28,7 +28,6 @@ This list covers the Kindle, Kobo and macOS reader builds, adapted source, bundl
 
 Application dependency revisions and checksums are recorded in [dependencies/manifest.json](../dependencies/manifest.json). Prepared Qt SDK source pins and patches are maintained in [kobuild](https://github.com/nicoverbruggen/kobuild).
 
-
 Kobalt's independent footnote matcher follows the popup detection rules developed by the [KOReader contributors](https://github.com/koreader/koreader/blob/892034c96ef6c4f8606809133d16bb604f8853c1/frontend/apps/reader/modules/readerlink.lua#L1411) and implemented in [KOReader-base](https://github.com/koreader/koreader-base/blob/51bc7096973bc8eab5f2fd6ca3ae9a0227c8905e/cre.cpp). Nico Verbruggen maintains the Kobalt implementation.
 
 ## Adapted code and Kobo integration
@@ -107,9 +106,8 @@ The [font manifests](../assets/fonts/) and [icon manifest](../assets/icons/phosp
 
 ## Build tools
 
-[NickelTC](https://github.com/pgaskin/NickelTC), by Patrick Gaskin and contributors, supplies the firmware 4 Qt5 SDK used by Kobalt's toolchain. The Qt6 SDK uses the official Qt sources with the Kobo and OpenEmbedded changes credited above. The published [kobuild](https://github.com/nicoverbruggen/kobuild) images, maintained by Nico Verbruggen, provide the Kobo and Kindle SDKs.
+[NickelTC](https://github.com/pgaskin/NickelTC), by Patrick Gaskin and contributors, supplies the firmware 4 Qt5 SDK used by Kobalt's toolchain. The Qt6 SDK uses the official Qt sources with the Kobo and OpenEmbedded changes credited above. The published [kobuild](https://github.com/nicoverbruggen/kobuild) images, maintained by Nico Verbruggen, provide the Kobo SDKs.
 
 The builds also use CMake, Ninja, GNU Make, GCC or Clang, GNU Binutils, pkg-config, Docker or Podman, QEMU user-mode emulation. These are development tools, rather than libraries bundled into the Kobalt reader package.
 
 The [in-app acknowledgments](../assets/acknowledgments.json), dependency manifests and license notices are the source records for this document.
-

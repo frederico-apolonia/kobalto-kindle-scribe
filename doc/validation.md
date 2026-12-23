@@ -104,22 +104,12 @@ CI does not run the sanitizer checks. Run them when you evaluate a release candi
 
 ## Kindle
 
-- Use the [Kindle build commands](building.md#kindle) for native headless testing and stock-runtime package verification.
-  - Native checks exercise the application reader with fresh and migrated profiles, touch handling, page buttons after wake, display refresh requests and launcher recovery with simulated services. The rescan check adds a second EPUB to a temporary Library, reads it and checks progress in both books. The search check inspects the rendered excerpt on the Kindle canvas because a blank result can still accept taps.
-  - The fake display driver uses the production submission and completion path for MediaTek, Rex and Zelda. It checks busy submissions, failed waits, the firmware's silent timeout boundary and the positive completion results returned by Rex and Zelda. The Wario test checks the request fields, alignment and ioctl value.
-  - The independent ABI fixture records facts from a checksum-pinned KOReader declaration: structure offsets, ioctl values, waveform numbers and swipe flags.
-  - It is a static contract comparison, not a captured KOReader execution or a comparison of refresh policy.
-  - Kobalt uses AUTO for ordinary grayscale partial updates. On Colorsoft the tests cover RGBX and BGRX byte order, inversion, stride padding, and the GCC16 and GLRC16 requests for painting or clearing color.
+- Use the [Kindle build commands](building.md#kindle) for native headless testing and the cross build.
+  - `kindle.reader` and `kindle.fresh` run the application with a migrated and a fresh profile: touch handling, keyboard and search, sleep and wake with cancelled contacts, "Page as it is", the charger on a cover sleep screen, the refresh request reaching the window, the library rescan, library sleep screen and Exit.
+  - `kindle.device` drives the front light, gesture cancel and commit, and the power events against stand-ins for powerd's tools.
+  - `kindle.input-decoder` checks touch, palm, pen and accelerometer decoding. `kindle.sleep-frame` checks the handshake that freezes the panel on the sleep picture.
 
-- Kindle dictionary tests import an installed dictionary, check language selection and legacy ORDT2 headword lookup, and clean up obsolete indexes and unsupported-file markers. The launcher waits up to five seconds for indexing before proceeding. A slower import can finish while the reader is open. Exiting the reader stops any remaining importer before USB resumes. The launcher checks USB recovery after an interrupted import and rechecks stock Home before taking over the screen.
-- Archive checks exercise package generation without an SDK, including both runtime directories, matching build identities and shared assets, profile and build-cache exclusion, checksum regeneration, missing files, symlinks and failed generation preserving the previous ZIP. ZIP metadata can vary between runs; these checks do not establish byte-for-byte reproducible archives.
-- Model checks map the supported model codes to display family and density, and reject unlisted devices before stock services are stopped. The launcher test checks runtime selection when both loaders exist. Missing or incompatible loaders and failed device preflight leave stock services running. The tests cover recovery with Home in memory and with Home stopped. They check that Kobalt resumes the window manager only when it paused it, releases the launch lock after a failed repaint and keeps it while the reader runs or a service remains paused.
-- On Oasis 3 firmware 5.14.2, restarting the framework grants group access to directories under `/var/tmp`. Cool Reader rejects that change to `qtembedded-0-0`. To verify recovery, open and close Cool Reader first, then exit Kobalt after a framework stop. Wait for Home and open Cool Reader again without rebooting. The same directory should retain its original private mode.
-- Package verification runs the ARM application against stock PW5 libraries for hard-float or PW3 libraries for soft-float through QEMU userspace. It uses an offscreen Qt plugin and does not exercise the real Kindle QPA or a firmware kernel.
-
-To independently recheck the ABI fixture, download the [pinned KOReader declaration](https://raw.githubusercontent.com/koreader/koreader-base/43c2e1c4c29f8b6caa95d1a0996cc2b55fc682ed/ffi/mxcfb_kindle_h.lua) into `build/kindle-abi/mxcfb.lua`, then run `cmake -DBUILD="$PWD/build/kindle-abi" -DHEADER="$PWD/build/kindle-abi/mxcfb.lua" -P cmake/kindle/compare-abi.cmake` from the root. The script verifies its checksum, compiles its C declarations with a host compiler, and checks the constants and offsets against the fixture. It also reports the legacy, Rex, Zelda and MTK structure sizes. This check does not download dependencies or run firmware.
-
-Verify touch, panel refresh, sleep and wake, and return to the stock interface on physical hardware. USB transfer and standby power also require physical checks.
+The host checks do not build the display plugin or run the launcher. Verify touch, pen, panel refresh, rotation, sleep and wake, and return to the stock interface on physical hardware. USB transfer and standby power also require physical checks.
 
 ## Parallel validation
 

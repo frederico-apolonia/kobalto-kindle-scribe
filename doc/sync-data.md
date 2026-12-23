@@ -219,7 +219,6 @@ Kobalt talks to the KOSync server over HTTPS with the standard KOSync protocol:
 - `src/sync/kosync_progress.*` identifies documents, encodes and reads progress, and resolves conflicts.
 - `src/app/reader/controllers/kosync_controller.cpp`: when the reader syncs.
 - `src/hosts/kobo/common/native_sync_network.*`: on Kobo, how the connection is made through Nickel's Wi-Fi.
-- `src/hosts/kindle/network.cpp`: how Kindle checks for a Wi-Fi connection and restores the radio after a silent sync.
 - `kosync.json`: the saved account and its settings. See [Storage compatibility](storage.md).
 
 ### How it touches Nickel

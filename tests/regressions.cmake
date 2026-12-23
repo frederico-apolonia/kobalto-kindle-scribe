@@ -10,13 +10,6 @@ function(kobalt_regressions group)
         if(check MATCHES "^(plain_archive|reading_book|bookmark_session|highlight_session|reader_session|chapter_parity)$")
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/tests/support/plain_archive.cpp")
         endif()
-        if(check STREQUAL "kindle_network")
-            target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kindle/network.cpp"
-                "${KOBALT_ROOT}/src/hosts/kindle/properties.cpp")
-            set_target_properties(kobalt-${name}-tests PROPERTIES AUTOMOC ON)
-            target_include_directories(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}")
-            target_link_libraries(kobalt-${name}-tests PRIVATE kobalt-regression-runtime Qt6::Network Qt6::Test)
-        endif()
         if(check STREQUAL "native_sync_network")
             target_sources(kobalt-${name}-tests PRIVATE "${KOBALT_ROOT}/src/hosts/kobo/common/native_sync_network.cpp"
                 "${KOBALT_ROOT}/src/hosts/kobo/common/native_sync_network.h"
@@ -226,7 +219,6 @@ kobalt_regressions(model
     assets/font_axes
     hosts/kobo/touch_rotation)
 kobalt_regressions(platform
-    hosts/kindle/kindle_network
     platform/reader_orientation
     assets/font_sources assets/system_fonts
     hosts/kobo/nickel_dictionary_selection hosts/kobo/nickel_reading_pace_cache hosts/kobo/nickel_save_trace

@@ -45,7 +45,7 @@ The Automatic sync settings button appears only when Automatic sync is selected.
   - It syncs a changed position at the chosen interval: every page (at most every 30 seconds), every minute, every 5, 15 or 30 minutes, every hour, or never. The default is every 15 minutes.
   - There is no timer: when the reader shows a new position, it syncs if the interval has passed since the last sync. A book left open does not sync until the next page or, if those syncs are on, sleep or close.
 - When you open a book, When your device sleeps or wakes, and When you close the book each have a checkbox, on by default. Tapping anywhere on the row toggles it. The sheet shows only the moments the platform has.
-- Kobo and Kindle offer sleep and wake and the Wi-Fi choice. Desktop leaves both out: it has no device sleep.
+- Kobo offers sleep and wake and the Wi-Fi choice. Kindle offers sleep and wake. Desktop leaves both out: it has no device sleep.
   - Returning to the app cancels these pending attempts; the reader handles sync again. A queued attempt fetches server progress before uploading and stops if that progress differs from its saved comparison. It cannot ask which position to keep in the background.
 - The desktop e-reader previews show the Kobo moments.
 - The interval list opens over the sheet and pages on short screens. A periodic sync only contacts the server when the position differs from the last successfully synchronized position.

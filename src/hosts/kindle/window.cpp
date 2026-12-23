@@ -9,24 +9,22 @@
 #include "hosts/shared/start_screen.h"
 #include "app/library/library_view.h"
 #include "app/reader/annotations/annotation_exporter.h"
+#include "library/scanner.h"
+#include "model/sleep_settings.h"
 #include "platform/api/reader_refresh.h"
+#include "storage/reader_storage.h"
 #include "support/strings.h"
-#include "ui/controls/brand_icon.h"
-#include "ui/style/fonts.h"
-#include "ui/style/private_text.h"
-#include <QPainter>
+#include <QApplication>
 #include <QCloseEvent>
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonObject>
 #include <QLabel>
-#include <QKeyEvent>
-#include <QTime>
-#include <QApplication>
-#include <QWindow>
-#include <QPushButton>
 #include <QStackedWidget>
-#include <QScreen>
+#include <QTime>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <utility>
 
 namespace kobalt::kindle {
@@ -48,33 +46,9 @@ public:
 };
 } // namespace
 
-void Splash::paintEvent(QPaintEvent *)
-{
-    namespace opening = ui::metrics::opening;
-    const auto scale = qMin(width() / opening::referenceWidth, height() / opening::referenceHeight);
-    QPainter painter(this);
-    painter.fillRect(rect(), Qt::white);
-    ui::paintBrandSplash(painter, QRectF(rect()).center(), scale, Qt::black);
-
-    // Keep the footer independent of the centered logo, even when Home needs a restart.
-    const int line = qRound(opening::hint.height() * scale);
-    const QRect caption(0, height() - 2 * line - line / 2, width(), line);
-    const int pixels = qMax(1, qRound(opening::hintText * scale));
-    painter.setPen(Qt::black);
-    painter.setFont(ui::captionFont(pixels));
-    ui::drawInterfaceText(painter, caption,
-                          mode == Mode::Starting ? strings::get("kindle.starting_kobalt")
-                                                 : strings::get("kindle.returning_to_home"),
-                          Qt::AlignCenter);
-    if (mode == Mode::Restarting) {
-        painter.setFont(ui::interfaceFont(pixels));
-        ui::drawInterfaceText(painter, caption.translated(0, line),
-                              strings::get("kindle.restarting_home"), Qt::AlignCenter);
-    }
-}
-
 Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder, QString root)
     : device(makeDevice()),
+      paths(paths),
       controller(
               paths, std::move(fonts), std::move(placeholder),
               [host = readerServices(device, paths.directory),
@@ -85,23 +59,22 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
                   };
                   return services;
               },
-              [this](Qt::ScreenOrientation orientation) {
-                  if (!stack)
-                      return;
-                  const int angle = screen()->angleBetween(Qt::PortraitOrientation, orientation);
-                  if (readerAngle == angle)
-                      return;
-                  readerAngle = angle;
-                  sizeCanvas();
-                  platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
-              }),
+              [](Qt::ScreenOrientation) {}),
       store(paths.directory, std::make_shared<library::LocalSource>()),
       libraryRoot(QFileInfo(root).absoluteFilePath())
 {
-    setWindowTitle(QStringLiteral("Kobalt"));
+    setWindowTitle(QStringLiteral("Kobalto"));
+    QPalette colors;
+    colors.setColor(QPalette::Window, Qt::white);
+    colors.setColor(QPalette::WindowText, Qt::black);
+    colors.setColor(QPalette::Base, Qt::white);
+    colors.setColor(QPalette::Text, Qt::black);
+    setPalette(colors);
+    setAutoFillBackground(true);
     controller.setDocumentCacheDirectory(paths.documentCache());
     controller.setUserDictionaryDirectory(userDictionaries(paths.directory));
     new PointerCancellation(this);
+    // platform::requestRefresh() and the display plugin find the window by this name.
     setObjectName("kindleWindow");
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -110,11 +83,7 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
     layout->addWidget(stack, 1);
     sleepView = new SleepView(this);
     sleepView->setObjectName("kindleSleepView");
-    sleepView->setAutoFillBackground(true);
-    auto sleepFont = ui::interfaceFont();
-    sleepFont.setPixelSize(64);
-    sleepView->setFont(sleepFont);
-    sleepView->setAlignment(Qt::AlignCenter);
+    sleepView->setScaledContents(true);
     sleepView->hide();
     retirementView = new QLabel(this);
     retirementView->setObjectName("kindleRetirementView");
@@ -122,18 +91,7 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
     retirementView->hide();
     connect(device.get(), &Device::sleepingChanged, this, &Window::sleepingChanged);
     connect(device.get(), &Device::sleepFrameChanged, this, &Window::updateSleepView);
-    connect(device.get(), &Device::usbRequested, this, &QWidget::close);
-    connect(device.get(), &Device::lifecycleFailed, this, [this](const QString &error) {
-        deviceFailure = true;
-        qCritical().noquote() << error;
-        close();
-    });
-    standby.setInterval(100);
-    connect(&standby, &QTimer::timeout, this, [this] {
-        auto *reader = controller.window();
-        if (!reader || reader->flushBeforeStandby())
-            standby.stop();
-    });
+    connect(device.get(), &Device::batteryChanged, this, &Window::refreshLibrarySleepBattery);
     qApp->installEventFilter(this);
     // Start scanning before the first paint to avoid showing "Add your first
     // book" while the documents folder still has unread entries.
@@ -146,45 +104,36 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
             store.scan();
     }
     const auto host = readerServices(device, paths.directory);
+    // Books come from the documents folder only: no document pickers, so the library offers a rescan instead.
+    // There is no back key: the library's More sheet offers Exit.
     start = new shell::StartScreen(host.display.presentation, store, {}, stack, libraryRoot,
                                    QGraphicsItem::NoCache);
     start->setLibraryExitAction([this] { close(); });
     start->setKeyboardFactory(host.integrations.keyboard);
     start->applyLibraryTheme(controller.preferences(), controller.fontSources());
+    installLibrarySettings();
     canvas = new shell::WidgetCanvas(stack, QGraphicsItem::NoCache);
     canvas->setObjectName("kindleReaderCanvas");
     stack->addWidget(start);
     stack->addWidget(canvas);
-    connect(stack, &QStackedWidget::currentChanged, this, [this] {
-        if (auto *surface = windowHandle())
-            surface->setProperty("kobalt.manualReaderRotation", stack->currentWidget() == canvas);
-    });
     platform::setReaderRefreshWindow(this);
-    canvas->viewportResized = [this] { sizeCanvas(); };
+    canvas->viewportResized = [this] { canvas->fitContent(); };
     canvas->framePainted = [this](const QRegion &) {
+        // The reader asks for a cleanup of the frame just painted; the plugin's flush of it consumes the mark.
         auto *reader = controller.window();
-        int direction = 0;
-        if (windowHandle()) {
-            // Keep a full refresh pending until the QPA flush accepts it.
-            if (reader) {
-                const auto refresh = platform::takeReaderRefresh(reader);
-                if (refresh.pageTurn)
-                    direction = refresh.animationDirection;
-                if (refresh.clean)
-                    windowHandle()->setProperty("kobalt.fullRefresh", true);
-            }
-            if (closing || device->state().sleeping || stack->currentWidget() != canvas
-                || QApplication::activeModalWidget() || retirementView->isVisible())
-                direction = 0;
-            windowHandle()->setProperty("kobalt.pageTurnDirection", direction);
-            if (direction)
-                windowHandle()->setProperty("kobalt.pageTurnAngle", readerAngle);
-        }
+        if (reader && windowHandle() && platform::takeReaderRefresh(reader).clean)
+            windowHandle()->setProperty("kobalt.fullRefresh", true);
     };
+    if (qEnvironmentVariableIntValue("KOBALT_KINDLE_TRACE")) {
+        const auto battery = device->battery();
+        qInfo() << "kindle battery" << battery.percent << "charging" << battery.charging << "full"
+                << battery.fullyCharged;
+    }
     connect(start, &shell::StartScreen::bookRequested, this,
             [this](const QString &key) { openBook(key); });
     connect(start, &shell::StartScreen::passageRequested, this, &Window::openBook);
     start->bindOpening(controller, [this] { closeBook(); });
+    // Books stay where they are: removing one only forgets it.
     connect(start, &shell::StartScreen::removeBookRequested, &store, &library::Store::removeBook);
     connect(start, &shell::StartScreen::markUnreadRequested, this, [this](const QString &key) {
         if (controller.resetBook(key))
@@ -206,27 +155,30 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
         }
         controller.enableRecentBooks(store);
         auto *reader = controller.window();
-        canvas->setContent(reader);
+        canvas->setContent(reader, true, 1.0);
+        setPalette(reader->palette());
         stack->setCurrentWidget(canvas);
+        canvas->fitContent();
         start->releaseOpening();
-        sizeCanvas();
         reader->show();
+        setUpdatesEnabled(true);
         retirementView->hide();
         retirementView->clear();
-        if (device->state().sleeping) {
-            reader->sleepReader();
-            reader->sleepViewReady();
-            updateSleepView();
-        }
+        reader->checkpoint();
+        if (device->sleeping())
+            sleepReader();
         platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
+        qInfo() << "Kobalt frame ready";
         emit bookOpened();
     });
     connect(&controller, &ReaderLifecycleController::failed, this, [this](const QString &error) {
         failed = true;
         retirementView->hide();
         retirementView->clear();
+        setPalette(start->palette());
         start->showLibraryError(error);
         stack->setCurrentWidget(start);
+        qWarning() << "Kobalt reader error:" << error;
         emit bookFailed(error);
     });
     connect(&controller, &ReaderLifecycleController::retiring, this, [this] {
@@ -238,14 +190,15 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
         retirementView->setGeometry(rect());
         retirementView->show();
         retirementView->raise();
-        if (device->state().sleeping)
+        if (device->sleeping())
             sleepView->raise();
     });
     connect(&controller, &ReaderLifecycleController::closed, this, [this] {
         shell::recordLibraryProgress(controller, store, openedKey);
+        setPalette(start->palette());
         start->applyLibraryTheme(controller.preferences(), controller.fontSources());
         const auto recent = controller.takeRecentBook(store);
-        if (!closing && !device->state().sleeping && !recent.isEmpty()) {
+        if (!closing && !device->sleeping() && !recent.isEmpty()) {
             openBook(recent);
             return;
         }
@@ -255,10 +208,9 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
             start->showLibrary();
         stack->setCurrentWidget(start);
         this->layout()->activate();
-        sizeCanvas();
         retirementView->hide();
         retirementView->setPixmap({});
-        if (device->state().sleeping)
+        if (device->sleeping())
             updateSleepView();
         platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
         repaint();
@@ -266,17 +218,11 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
         if (closing)
             close();
     });
-    connect(device.get(), &Device::initializedChanged, this, [this] {
-        if (device->initialized() && !pendingOpen.isEmpty()) {
-            const auto path = pendingOpen;
-            openBook(path, std::exchange(pendingPosition, {}),
-                     std::exchange(pendingFingerprint, {}));
-        }
-        if (device->initialized()) {
-            platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
-            update();
-        }
-    });
+    connect(qApp, &QGuiApplication::applicationStateChanged, this,
+            [this](Qt::ApplicationState state) {
+                if (state != Qt::ApplicationActive && controller.window())
+                    controller.window()->checkpoint();
+            });
     QTimer::singleShot(0, this, [this, available] {
         controller.prepareReaderControls(readerPixels());
         if (!available)
@@ -284,47 +230,168 @@ Window::Window(storage::Paths paths, EngineFontInputs fonts, QString placeholder
     });
 }
 
-void Window::startDeviceLifecycle()
+Window::~Window()
 {
-    device->startLifecycle(qEnvironmentVariable("KOBALT_KINDLE_POWER_BRIDGE",
-                                                QCoreApplication::applicationDirPath()
-                                                        + QStringLiteral("/kobalt-power-bridge")));
-}
-#ifdef KOBALT_KINDLE_NATIVE_TESTING
-void Window::simulatePowerEvent(const QByteArray &event)
-{
-    device->simulatePowerEvent(event);
+    qApp->removeEventFilter(this);
+    platform::setReaderRefreshWindow(nullptr);
+    // The start screen's destructor disconnects Store callbacks.
+    delete stack;
 }
 
+void Window::startDeviceLifecycle()
+{
+    device->startLifecycle();
+}
+
+void Window::simulatePowerEvent(const QByteArray &line)
+{
+    device->simulatePowerEvent(line);
+}
+#ifdef KOBALT_KINDLE_NATIVE_TESTING
 void Window::simulateBattery(int percent, bool charging)
 {
     device->simulateBattery(percent, charging);
 }
 #endif
-QImage Window::librarySleepFrame() const
+
+void Window::editPreferences(const std::function<void(QJsonObject &)> &edit)
 {
-    return shell::librarySleepFrame(controller, store, size(), device->state().battery,
+    const auto path = paths.preferences();
+    const auto saved = storage::readPreferences(path);
+    if (saved.status != storage::ReadStatus::Ok && saved.status != storage::ReadStatus::Missing) {
+        qWarning() << "Kobalt: the preferences file is unreadable, so a setting was not changed";
+        return;
+    }
+    auto next = saved.object;
+    edit(next);
+    if (!storage::writePreferences(path, next))
+        qWarning() << "Kobalt: could not save a setting";
+}
+
+// The library's header shows the clock and battery. Its Settings page shows the front light, and the choices that
+// every book follows and a book's own settings also offer: dark mode and the sleep screen.
+void Window::installLibrarySettings()
+{
+    const auto host = readerServices(device, paths.directory);
+    const library::LibraryView::HeaderStatusSource status = [clock = host.lifecycle.clock,
+                                                             battery = host.hardware.battery] {
+        const auto level = battery();
+        return library::LibraryView::HeaderStatus{ clock(), level.percent, level.charging };
+    };
+    using Option = library::LibraryView::HostOption;
+    QVector<Option> options;
+    options.append(
+            { "dark",
+              strings::get("settings.dark_mode"),
+              strings::get("settings.dark_mode_subtitle"),
+              {},
+              {},
+              [this] { return controller.preferences().value("dark_mode").toBool(false) ? 1 : 0; },
+              [this](int on) {
+                  editPreferences(
+                          [on](QJsonObject &preferences) { preferences["dark_mode"] = on != 0; });
+                  start->applyLibraryTheme(controller.preferences(), controller.fontSources());
+              } });
+    // The design decides the backdrop and the status as well. Every design but Overlay is offered: that one needs
+    // PNG folders the Kindle host does not provide. The reader's own settings show previews.
+    QVector<sleep::Design> designs;
+    QStringList names, details;
+    for (const auto design : sleep::designs) {
+        if (design == sleep::Design::Overlay)
+            continue;
+        const bool stock = design == sleep::Design::Stock;
+        designs.append(design);
+        names << (stock ? tr("Page as it is")
+                        : strings::get(QStringLiteral("sleep.design_%1")
+                                               .arg(sleep::value(design))
+                                               .toLatin1()
+                                               .constData()));
+        details << (stock ? tr("The page stays on the screen while the device sleeps.")
+                          : QString());
+    }
+    options.append(
+            { "sleep", strings::get("settings.sleep_screen"),
+              tr("What the screen shows while the device sleeps. A book's settings preview the designs."),
+              names, details,
+              [this, designs] {
+                  const int index = designs.indexOf(sleep::design(controller.preferences()));
+                  return index < 0 ? 0 : index;
+              },
+              [this, designs](int index) {
+                  if (index < 0 || index >= designs.size())
+                      return;
+                  editPreferences([design = designs[index]](QJsonObject &preferences) {
+                      sleep::setDesign(preferences, design);
+                      preferences.remove("kobalt_sleep_screen");
+                  });
+              } });
+    // The hook runs for every library view the start screen builds, so a rebuild at a new text size keeps these.
+    start->setLibraryHook(
+            [status, options, light = host.hardware.light](library::LibraryView &view) {
+                view.setStatus(status);
+                view.setHostSettings(options, light);
+            });
+}
+
+// The last read book's sleep screen in the chosen design with the current battery; null when the design is the
+// page as it is.
+QImage Window::librarySleepFrame(const BatteryStatus &battery) const
+{
+    return shell::librarySleepFrame(controller, store, size(), battery,
                                     QTime::currentTime().toString("HH:mm"), false);
 }
 
+// The frame is painted and flushed before this returns: the device may suspend right after.
 void Window::updateSleepView()
 {
-    if (!device->state().sleeping)
+    if (!device->sleeping() || !windowHandle())
         return;
-    if (windowHandle())
-        ::kindle::requestSleepFrame(*windowHandle());
-    sleepView->setGeometry(rect());
-    const auto frame = stack->currentWidget() == start ? librarySleepFrame() : device->sleepFrame();
-    if (frame.isNull()) {
-        sleepView->setPixmap({});
-        sleepView->setText(tr("Kobalt\nSleeping"));
-    } else {
-        sleepView->setPixmap(QPixmap::fromImage(frame).scaled(size(), Qt::KeepAspectRatio,
-                                                              Qt::SmoothTransformation));
+    QImage frame;
+    if (stack->currentWidget() != start) {
+        frame = device->sleepFrame();
+    } else if (!closing && sleep::mode(controller.preferences()) != sleep::Mode::Stock) {
+        sleepBattery = device->battery();
+        frame = librarySleepFrame(sleepBattery);
     }
+    // Without a picture the panel keeps the page it shows.
+    if (frame.isNull())
+        return;
+    ::kindle::requestSleepFrame(*windowHandle());
+    sleepView->setGeometry(rect());
+    sleepView->setPixmap(QPixmap::fromImage(frame));
     sleepView->show();
     sleepView->raise();
-    platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
+    repaint();
+}
+
+// The library's sleep screen follows the charger: charging shows the level. An open book redraws its own.
+void Window::refreshLibrarySleepBattery()
+{
+    if (!device->sleeping() || controller.window() || sleepView->isHidden())
+        return;
+    const auto battery = device->battery();
+    const bool charging = battery.charging || battery.fullyCharged;
+    if (battery.charging == sleepBattery.charging
+        && battery.fullyCharged == sleepBattery.fullyCharged
+        && (!charging || battery.percent == sleepBattery.percent))
+        return;
+    updateSleepView();
+}
+
+// The reader saves its place, syncs and builds its sleep image (cover or dimmed page, with progress and battery),
+// then hands the screen to it. "Page as it is" skips only the handoff; so does any state the reader will not
+// capture (a dialog open, a preview), which leaves the page as it is.
+void Window::sleepReader()
+{
+    auto *reader = controller.window();
+    // A book still opening has a reader that is not in the canvas yet. Waking it would show it
+    // as a window of its own.
+    if (!reader || !reader->isVisible())
+        return;
+    sleptReader = reader;
+    reader->sleepReader();
+    if (sleep::mode(controller.preferences()) != sleep::Mode::Stock)
+        reader->sleepViewReady();
 }
 
 void Window::sleepingChanged(bool sleeping)
@@ -335,35 +402,30 @@ void Window::sleepingChanged(bool sleeping)
         QCoreApplication::sendEvent(windowHandle(), &cancel);
     }
     if (sleeping) {
-        if (auto *reader = controller.window()) {
-            reader->sleepReader();
-            reader->sleepViewReady();
-            standby.start();
-        }
-        updateSleepView();
-    } else {
-        standby.stop();
+        // Freeze the panel first: only the sleep picture may reach it now.
         if (windowHandle())
-            ::kindle::wakeDisplay(*windowHandle());
-        sleepView->hide();
-        if (auto *reader = controller.window()) {
-            reader->prepareWake();
-            reader->wakeReader();
-        }
-        sizeCanvas();
-        platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
-        update();
+            ::kindle::requestSleepFrame(*windowHandle());
+        if (controller.window())
+            sleepReader();
+        else
+            updateSleepView();
+        return;
     }
-}
-
-Window::~Window()
-{
-    qApp->removeEventFilter(this);
-    standby.stop();
-    device->stop();
-    platform::setReaderRefreshWindow(nullptr);
-    // The start screen's destructor disconnects Store callbacks.
-    delete stack;
+    if (windowHandle())
+        ::kindle::wakeDisplay(*windowHandle());
+    // The clock the library shows stopped while the device slept.
+    start->library()->refreshStatus();
+    sleepView->hide();
+    sleepView->clear();
+    device->setSleepFrame({});
+    // Only wake the reader that was put to sleep.
+    auto *reader = std::exchange(sleptReader, nullptr).data();
+    if (reader && reader == controller.window()) {
+        reader->prepareWake();
+        reader->wakeReader();
+    }
+    platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
+    update();
 }
 
 bool Window::libraryContains(const QString &path) const
@@ -371,33 +433,8 @@ bool Window::libraryContains(const QString &path) const
     return store.index().books.contains(QFileInfo(path).absoluteFilePath());
 }
 
-void Window::sizeCanvas()
-{
-    const QSize panel = readerPixels();
-    if (panel.isEmpty())
-        return;
-    const qreal scale = preview
-            ? qMin(qreal(width()) / panel.width(), qreal(height()) / panel.height())
-            : 1.0 / canvas->devicePixelRatioF();
-    if (preview)
-        start->setLibraryScale(panel, scale, true, 1);
-    const QSize pixels = readerAngle % 180 ? panel.transposed() : panel;
-    if (canvas->content)
-        canvas->content->resize(pixels);
-    canvas->setSceneRect(QRectF(QPointF(), pixels));
-    canvas->setTransform(QTransform::fromScale(scale, scale).rotate(readerAngle));
-}
-
-void Window::setPreview(bool enabled)
-{
-    preview = enabled;
-    sizeCanvas();
-}
-
 QSize Window::readerPixels() const
 {
-    if (preview)
-        return { 1236, 1648 };
     // The hidden canvas has not received its first resize yet. Open at the
     // space allocated to it, rather than paginating at its default size.
     const auto size = stack->contentsRect().size();
@@ -409,7 +446,6 @@ void Window::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
     retirementView->setGeometry(rect());
-    sizeCanvas();
     updateSleepView();
 }
 
@@ -417,82 +453,28 @@ void Window::openBook(const QString &path, const QString &position, const QStrin
 {
     if (closing || !controller.idle())
         return;
-    if (!device->initialized()) {
-        pendingOpen = path;
-        pendingPosition = position;
-        pendingFingerprint = fingerprint;
-        start->showOpening(QFileInfo(path).absoluteFilePath());
-        return;
-    }
-    const bool resuming = std::exchange(pendingOpen, {}) == path;
     const auto absolute = QFileInfo(path).absoluteFilePath();
     if (!store.index().books.contains(absolute))
         store.addBook(absolute);
     failed = false;
-    if (!resuming) {
-        using Origin = shell::StartScreen::Origin;
-        start->showOpening(absolute,
-                           retirementView->isVisible() ? Origin::HeldFrame : Origin::Library);
-    }
+    using Origin = shell::StartScreen::Origin;
+    start->showOpening(absolute, retirementView->isVisible() ? Origin::HeldFrame : Origin::Library);
     stack->setCurrentWidget(start);
     // Use the allocated reading area before the hidden canvas is first shown.
     layout()->activate();
-    auto thumbnail = start->openingThumbnail();
-    if (resuming && thumbnail.isNull()) {
-        // Startup can finish indexing the book after the first paint.
-        const bool showCover =
-                start->library()->readerPreferences().value("show_opening_cover").toBool(true);
-        thumbnail = start->library()->cachedCover(absolute, showCover);
-        if (showCover && !thumbnail.isNull())
-            start->setCover(thumbnail);
-    }
-    controller.open(absolute, readerPixels(), {}, false, position, thumbnail, fingerprint);
+    controller.open(absolute, readerPixels(), {}, false, position, start->openingThumbnail(),
+                    fingerprint);
 }
 
 void Window::closeBook()
 {
-    if (!pendingOpen.isEmpty()) {
-        pendingOpen.clear();
-        pendingPosition.clear();
-        pendingFingerprint.clear();
-        start->showLibrary();
-    }
     controller.close();
 }
 
 void Window::closeEvent(QCloseEvent *event)
 {
     if (controller.idle()) {
-        if (QGuiApplication::platformName() == QStringLiteral("kindle") && !deviceFailure
-            && !device->state().sleeping && !exitFrameReady) {
-            event->ignore();
-            if (!std::exchange(exitFramePending, true)) {
-                closing = true;
-                pendingOpen.clear();
-                const auto mode = qgetenv("KOBALT_KINDLE_STOCK_UI_RUNNING") == "0"
-                        ? Splash::Mode::Restarting
-                        : Splash::Mode::Returning;
-                auto *splash = new Splash(mode, this);
-                splash->setGeometry(rect());
-                splash->show();
-                windowHandle()->setProperty("kobalt.inputBlocked", true);
-                windowHandle()->setProperty("kobalt.exitRequested", true);
-                platform::requestRefresh(this, platform::RefreshIntent::CleanPage);
-                repaint();
-                // A failed driver must not prevent saved-state shutdown and
-                // launcher recovery. The kernel's refresh wait is five seconds.
-                QTimer::singleShot(6500, this, [this] {
-                    if (!exitFrameReady) {
-                        qWarning("kindle: exit feedback was not acknowledged before recovery");
-                        exitFrameReady = true;
-                        close();
-                    }
-                });
-            }
-            return;
-        }
         closing = true;
-        pendingOpen.clear();
         store.save();
         event->accept();
         return;
@@ -504,46 +486,20 @@ void Window::closeEvent(QCloseEvent *event)
 
 bool Window::eventFilter(QObject *object, QEvent *event)
 {
-    if (object == windowHandle() && event->type() == QEvent::DynamicPropertyChange
-        && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()
-                == "kobalt.exitPresented"
-        && object->property("kobalt.exitPresented").toBool() && exitFramePending) {
-        exitFrameReady = true;
-        QTimer::singleShot(0, this, &QWidget::close);
-    }
-    if (object == qApp && event->type() == QEvent::DynamicPropertyChange
-        && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName()
-                == "kobalt.displayFailure") {
-        deviceFailure = true;
-        close();
-    }
-    if (object == windowHandle()
-        && (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
-        auto *key = static_cast<QKeyEvent *>(event);
-        const int direction = pageButtonDirection(key->key());
-        if (direction && stack->currentWidget() == canvas) {
-            // The application reader is embedded in a graphics view. Route
-            // device keys from the host window without depending on focus
-            // inside the embedded widget.
-            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat() && !closing
-                && !device->state().sleeping) {
-                if (auto *reader = controller.window()) {
-                    device->activity();
-                    reader->physicalPageButton(key->key(), direction);
-                }
-            }
-            event->accept();
-            return true;
-        }
-    }
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick
         || event->type() == QEvent::MouseMove || event->type() == QEvent::TouchBegin
         || event->type() == QEvent::TouchUpdate || event->type() == QEvent::TouchEnd) {
-        if (device->state().sleeping)
+        if (device->sleeping())
             return true;
-        if (event->type() == QEvent::MouseButtonPress
-            || event->type() == QEvent::MouseButtonDblClick || event->type() == QEvent::TouchBegin)
-            device->activity();
+    }
+    auto *reader = controller.window();
+    if (reader && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
+        auto *widget = qobject_cast<QWidget *>(object);
+        // Proxy resize can leave newly created children with an inherited disabled-update flag, which keeps them
+        // from ever painting (search results showed only their last row).
+        if (widget && (widget == reader || reader->isAncestorOf(widget)))
+            shell::deferChildUpdateRepair(this, layoutRepairPending,
+                                          [this]() -> QWidget * { return controller.window(); });
     }
     return QWidget::eventFilter(object, event);
 }
