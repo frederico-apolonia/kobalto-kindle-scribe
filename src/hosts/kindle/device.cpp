@@ -150,6 +150,8 @@ Device::~Device()
     // No input is left to hold up: wait for powerd, so that the levels are back before the process ends.
     const mainthread::AllowBlocking allow("application quits");
     stopping = true;
+    // Waiting below delivers what is still in the pipe, and the owner is being destroyed.
+    events.disconnect(this);
     if (events.state() != QProcess::NotRunning) {
         // lipc-wait-event leaves a second process of its own behind; the group takes both.
         kill(-pid_t(events.processId()), SIGTERM);

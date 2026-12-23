@@ -95,8 +95,9 @@ int main(int argc, char **argv)
                     "rmdir \"$root/busy\"\n",
           true);
     write(root + "/events",
-          "#!/bin/sh\nprintf 'goingToScreenSaver 2\\nwakeupFromSuspend 2\\noutOfScreenSaver 2\\n"
-          "charging\\n'\nexec sleep 30\n",
+          prefix
+                  + "printf 'goingToScreenSaver 2\\nwakeupFromSuspend 2\\noutOfScreenSaver 2\\n"
+                    "charging\\n'\n: > \"$root/sent\"\nexec sleep 30\n",
           true);
     const DeviceCommands commands{ root + "/get", root + "/set", root + "/events" };
 
@@ -179,6 +180,21 @@ int main(int argc, char **argv)
     device->simulatePowerEvent("readyToSuspend");
     check(device->sleeping() && transitions == "sws", "A repeated sleep event changed state twice");
     device.reset();
+
+    // The window that owns the device is half destroyed by the time the device goes: an event
+    // still in the pipe then must not reach it.
+    QFile::remove(root + "/sent");
+    device = std::make_shared<Device>(commands);
+    bool late = false;
+    QObject::connect(device.get(), &Device::sleepingChanged, [&] { late = true; });
+    device->startLifecycle();
+    QElapsedTimer unread;
+    unread.start();
+    while (!QFile::exists(root + "/sent") && unread.elapsed() < 4000)
+        QThread::msleep(1);
+    check(QFile::exists(root + "/sent"), "The power events were not sent");
+    device.reset();
+    check(!late, "A power event was reported while the device was being destroyed");
     std::puts("Kindle power events, light gestures, commit and restore passed.");
     return 0;
 }
