@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QTemporaryFile>
@@ -34,20 +35,35 @@ constexpr qint64 maxDatabaseBytes = (qint64(1) << 32) - 1;
 
 // SQLite reports a damaged file as CORRUPT or NOTADB. A lock or an I/O error
 // says nothing about the file's content, so it gets its own code.
-const char *failureCode(const QSqlError &error)
+const char *resultFailureCode(int result)
 {
-    if (!error.isValid())
-        return "invalid-database";
-#if QT_VERSION >= QT_VERSION_CHECK(5, 3, 0)
-    const int code = error.nativeErrorCode().toInt() & 0xff;
-#else
-    const int code = error.number() & 0xff;
-#endif
+    const int code = result & 0xff;
     if (code == 11 || code == 26)
         return "invalid-database";
     if (code == 5 || code == 6)
         return "database-busy";
     return "database-io";
+}
+
+const char *failureCode(const QSqlError &error)
+{
+    if (!error.isValid())
+        return "invalid-database";
+#if QT_VERSION >= QT_VERSION_CHECK(5, 3, 0)
+    return resultFailureCode(error.nativeErrorCode().toInt());
+#else
+    return resultFailureCode(error.number());
+#endif
+}
+
+// quick_check also lists a page it could not read as a finding. SQLite names
+// the result code, except for the free list and overflow pages.
+const char *findingCode(const QString &finding)
+{
+    if (finding.contains(QStringLiteral("failed to get page")))
+        return "database-io";
+    const auto result = QRegularExpression(QStringLiteral("error code[= ](\\d+)")).match(finding);
+    return result.hasMatch() ? resultFailureCode(result.captured(1).toInt()) : "invalid-database";
 }
 } // namespace
 
@@ -73,6 +89,13 @@ void run(QSqlDatabase &db, const QString &statement)
 {
     QSqlQuery q(db);
     check(q.exec(statement), "database-write");
+}
+
+// A read that fails is not evidence of damage unless SQLite says so.
+void checkRead(bool ok, const QSqlQuery &query)
+{
+    if (!ok)
+        throw Failure{ QString::fromLatin1(failureCode(query.lastError())) };
 }
 
 QVariant scalar(QSqlDatabase &db, const QString &statement)
@@ -129,7 +152,7 @@ void validateSchema(QSqlDatabase &db, int version)
     for (const auto &table : tables) {
         QSqlQuery query(db);
         const auto name = QString::fromLatin1(table.name);
-        check(query.exec("PRAGMA table_info(" + name + ')'), "invalid-database");
+        checkRead(query.exec("PRAGMA table_info(" + name + ')'), query);
         QMap<int, QString> primary;
         QStringList columns, types;
         while (query.next()) {
@@ -139,9 +162,9 @@ void validateSchema(QSqlDatabase &db, int version)
             if (ordinal > 0)
                 primary.insert(ordinal, query.value(1).toString());
         }
+        checkRead(!query.lastError().isValid(), query);
         // Positional INSERTs also require the declared column order and types.
-        check(!query.lastError().isValid()
-                      && columns == QString::fromLatin1(table.columns).split(',')
+        check(columns == QString::fromLatin1(table.columns).split(',')
                       && types == QString::fromLatin1(table.types).split(',')
                       && primary.values() == QString::fromLatin1(table.primary).split(','),
               "invalid-database");
@@ -151,11 +174,13 @@ void validateSchema(QSqlDatabase &db, int version)
 void checkIntegrity(QSqlDatabase &db)
 {
     diagnostic("profile-integrity-check", {}, false);
-    check(scalar(db, "PRAGMA quick_check(1)").toString() == QStringLiteral("ok"),
-          "invalid-database");
+    const auto finding = scalar(db, "PRAGMA quick_check(1)").toString();
+    if (finding != QStringLiteral("ok"))
+        throw Failure{ QString::fromLatin1(findingCode(finding)) };
     QSqlQuery references(db);
-    check(references.exec("PRAGMA foreign_key_check"), "invalid-database");
-    check(!references.next() && !references.lastError().isValid(), "invalid-database");
+    checkRead(references.exec("PRAGMA foreign_key_check"), references);
+    check(!references.next(), "invalid-database");
+    checkRead(!references.lastError().isValid(), references);
 }
 
 void sessionSchema(QSqlDatabase &db)

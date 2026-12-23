@@ -22,6 +22,9 @@
 #include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QVariant>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <utime.h>
 
 using namespace kobalt;
@@ -195,6 +198,93 @@ void profileIntegrityChecks(const QString &logs)
     setDiagnosticFileWrites(writes);
 }
 
+// A read error says nothing about the file's content. A write-only descriptor in
+// place of SQLite's makes its next page read fail with SQLITE_IOERR.
+void breakReads(const QString &path)
+{
+    struct stat database{};
+    require(::stat(QFile::encodeName(path).constData(), &database) == 0, "Find the database file");
+    const int unreadable = ::open("/dev/null", O_WRONLY);
+    require(unreadable >= 0, "Open an unreadable descriptor");
+    int replaced = 0;
+    for (int fd = 0; fd < 1024; ++fd) {
+        struct stat open{};
+        if (fd != unreadable && ::fstat(fd, &open) == 0 && open.st_dev == database.st_dev
+            && open.st_ino == database.st_ino) {
+            require(::dup2(unreadable, fd) == fd, "Replace the database descriptor");
+            ++replaced;
+        }
+    }
+    ::close(unreadable);
+    require(replaced > 0, "Find SQLite's database descriptor");
+}
+
+// Returns the database content after a start whose integrity query could not
+// read a page.
+QByteArray startWithFailingReads(const QString &directory)
+{
+    const storage::Paths paths{ directory };
+    const auto original = bytes(paths.database());
+    bool failReads = true;
+    setDiagnosticObserver([&](const QJsonObject &event) {
+        if (failReads
+            && event.value("event").toString() == QStringLiteral("profile-integrity-check"))
+            breakReads(paths.database());
+    });
+    QString error;
+    const auto state = storage::inspectProfileDatabase(directory, &error);
+    storage::closeProfile();
+    failReads = false;
+    setDiagnosticObserver({});
+    require(state == storage::ProfileDatabaseState::Unavailable && error == "database-io",
+            "A failed integrity query must not report a damaged database");
+    require(bytes(paths.database()) == original, "A failed integrity query changed the database");
+    require(storage::inspectProfileDatabase(directory) == storage::ProfileDatabaseState::Ready,
+            "The database must open once reads work again");
+    storage::closeProfile();
+    return original;
+}
+
+void failedValidationQueries(const QString &logs)
+{
+    QTemporaryDir root;
+    require(root.isValid(), "Temporary profile for failed validation queries");
+    const storage::Paths paths{ root.path() };
+    require(storage::profileTransaction(paths.directory, [](QSqlDatabase &) { return true; }),
+            "Create the profile");
+    const int rootPage =
+            rawValue(paths.directory, "SELECT rootpage FROM sqlite_master WHERE name='books'")
+                    .toInt();
+    const int pageSize = rawValue(paths.directory, "PRAGMA page_size").toInt();
+    require(rootPage > 1 && pageSize >= 512, "Locate the books table");
+
+    const bool writes = setDiagnosticFileWrites(false);
+    initializeDiagnostics(logs, false);
+    const auto original = startWithFailingReads(paths.directory);
+    // SQLite walks the free list first and reports its pages without a code.
+    execute(paths.directory, "INSERT INTO imports VALUES('unused',zeroblob(65536),'')");
+    execute(paths.directory, "DELETE FROM imports WHERE source='unused'");
+    require(rawValue(paths.directory, "PRAGMA freelist_count").toInt() > 0, "Leave free pages");
+    startWithFailingReads(paths.directory);
+    setDiagnosticFileWrites(writes);
+
+    QString error;
+    auto damaged = original;
+    damaged.replace((rootPage - 1) * pageSize, pageSize, QByteArray(pageSize, '\x5a'));
+    write(paths.database(), damaged);
+    require(storage::inspectProfileDatabase(paths.directory, &error)
+                            == storage::ProfileDatabaseState::Corrupt
+                    && error == "invalid-database",
+            "Detect a damaged page");
+    storage::closeProfile();
+    write(paths.database(), QByteArray(original.size(), '\x5a'));
+    require(storage::inspectProfileDatabase(paths.directory, &error)
+                            == storage::ProfileDatabaseState::Corrupt
+                    && error == "invalid-database",
+            "Detect a file that is not a database");
+    storage::closeProfile();
+}
+
 } // namespace
 
 // Checks the SQLite profile: batched commits and rollback, JSON and beta 3 import, schema checks, backups of unusable files and the catalogue.
@@ -224,6 +314,7 @@ int main(int argc, char **argv)
         storage::closeProfile();
     }
     profileIntegrityChecks(root.path());
+    failedValidationQueries(root.path());
     {
         QTemporaryDir batchRoot;
         const storage::Paths batch{ batchRoot.path() };
