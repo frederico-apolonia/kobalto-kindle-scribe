@@ -58,8 +58,7 @@ void DesktopTests::advancedText()
     QSignalSpy opened(&fixture.window, &desktop::Window::bookOpened);
     fixture.window.openBook(book);
     QTRY_COMPARE_WITH_TIMEOUT(opened.count(), 1, 10000);
-    // Let the first page paint and Hybrid prepare its neighbours before
-    // Settings covers the page and the test blocks the engine worker.
+    // Let the first page paint before reading the state it shows.
     auto *openingReader = fixture.window.readerWindow();
     QVERIFY(openingReader);
     QTRY_VERIFY_WITH_TIMEOUT(openingReader->isVisible() && !openingReader->automation().busy(),
@@ -72,6 +71,10 @@ void DesktopTests::advancedText()
     QVERIFY(fixture.press("readingPage"));
     QTRY_VERIFY(fixture.visible("readingMenuSettings"));
     QVERIFY(fixture.press("readingMenuSettings"));
+    // Opening the menu can ask Hybrid to count the pages, which draws the
+    // neighbours again. Wait for that before blocking the engine worker: a
+    // worker that reached the block may not have told the reader it is done.
+    QTRY_VERIFY_WITH_TIMEOUT(!openingReader->automation().busy(), 10000);
     // Entering Styling must not request samples. Opening a sheet requests
     // only that feature, and reopening it reuses the prepared choices.
     {

@@ -106,7 +106,9 @@ public:
     // Opens the book that Kobalt showed last in the background, when it is
     // still a plain EPUB on the device, and keeps it as a closed book is kept.
     // Tapping it then takes the fast reopening path. Any opening, USB or
-    // other transition cancels a preload that is still running.
+    // other transition cancels a preload that is still running. A book whose
+    // preload never finished is not preloaded again until a reader opening
+    // shows a book.
     void preloadLastBook();
     void prepareReaderControls();
     // Shared books leave the Library through Nickel's normal opening path.
@@ -295,13 +297,22 @@ private:
         std::unique_ptr<kobalt::ReaderSession> session;
         std::shared_ptr<kobalt::SourceLease> lease;
         QElapsedTimer started;
+        QString identity;
+        // The read of the last-book record is queued or running. A second
+        // one would find the flag of the first and skip the book.
+        bool reading = false;
     } preload;
 
     // Writes the last-book record and reads it back for a preload, off the
-    // GUI thread.
-    std::unique_ptr<kobalt::storage::RecordWriter> lastBook;
+    // GUI thread. Every write is kept and runs in the order it was posted.
+    storage::RecordWriter lastBook{ storage::RecordWriter::Delivery::All };
     QString lastBookPath() const;
     void rememberLastBook();
+    // Removes the record's "preloading" flag for this book. Nickel that dies
+    // during a preload leaves the flag, and the next start skips the book.
+    void finishPreload(const QString &identity);
+    // finishPreload() once the engine has no work of the preload left.
+    void finishPreloadAfterDrain(const QString &identity);
     void startPreload(const QString &identity, const QString &path, QJsonObject saved,
                       const QJsonObject &preferences, const native::PublicationEndpoint &source);
     void cancelPreload();

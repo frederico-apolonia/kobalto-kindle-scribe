@@ -36,6 +36,9 @@ struct Paths
 bool writeFileAtomically(const QString &path, const QByteArray &bytes, const char *operation,
                          QFileDevice::Permissions permissions = {});
 bool writeJson(const QString &path, const QJsonObject &object);
+// Flushes a directory's entries, so that a file renamed into it survives a
+// power loss.
+bool syncDirectory(const QString &path);
 
 class RecordWriter;
 void postJson(RecordWriter &writer, const QString &path, const QJsonObject &object);

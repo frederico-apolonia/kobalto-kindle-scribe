@@ -119,6 +119,7 @@ Both forms:
 `cache/last-book.json` names the last book shown, by `book` identity and `path`.
 
 - Kobalt writes it in the background when a book shows. It reads it after Nickel starts, to prepare that book. See [Opening books](../reader/opening.md).
+- On Kobo, `preloading` is true from just before a preload opens the book until the preload ends. The flag and its folder entry are synced before the book is opened. A record that still has it is not preloaded. The next book that Nickel opens in Kobalt replaces the record without it.
 - A missing, unreadable or outdated file only means no book is prepared.
 
 `cache/previews/` holds the preview tiles of the All presets grid and Text for new books.

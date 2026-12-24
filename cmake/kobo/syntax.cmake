@@ -409,6 +409,8 @@ foreach(lane qt5 qt6 qt5-eval qt6-eval)
     write_response_file("${work}/${lane}/c.rsp" ${lane_target} ${warnings} ${kobo_code_options} ${lane_defines} ${kobalt_includes} ${lane_qt} ${${sdk}_system_includes})
     write_response_file("${work}/${lane}/test.rsp" ${lane_target} ${warnings} ${qt_defines} ${animation_defines}
         "-I${root}" "-I${root}/src" "-I${root}/tests/support" "-I${generated}" "-I${moc}" ${lane_qt} ${${sdk}_cxx_library} ${${sdk}_system_includes})
+    list(TRANSFORM kobo_preload_test_definitions PREPEND "-D" OUTPUT_VARIABLE preload_defines)
+    write_response_file("${work}/${lane}/preload-test.rsp" ${lane_defines} ${preload_defines})
 endforeach()
 
 # Definitions of single sources, with the defaults of the options in
@@ -455,6 +457,9 @@ foreach(lane qt5 qt6 qt5-eval qt6-eval)
                 # Keep string-valued definitions quoted, including source paths with spaces.
                 set(source_defines "@\"${work}/custom-pin-test.rsp\"")
                 ninja_path(extra_response "${work}/custom-pin-test.rsp")
+            elseif(source IN_LIST kobo_preload_test_sources)
+                set(source_defines "@\"${work}/${lane}/preload-test.rsp\"")
+                ninja_path(extra_response "${work}/${lane}/preload-test.rsp")
             endif()
             string(APPEND ninja "build ${stamp_line}: ${lane}_${kind} ${source_line} | ${response} ${extra_response}\n"
                 "  source = ${relative}\n  defines = ${source_defines}\n")

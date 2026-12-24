@@ -2,7 +2,7 @@
 
 ## Kobo and Tolino
 
-Choose the package for your firmware version. See [installation instructions](installation.md#manual-installation).
+Choose the package for your firmware version. See [installation instructions](installation.md#choose-the-package).
 
 | Family | Models |
 | --- | --- |
