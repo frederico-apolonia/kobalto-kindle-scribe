@@ -8,6 +8,8 @@ Beta 10 and earlier kept the profile directly in `.adds/kobalt/`. On the first s
 
 ## Download and install
 
+This fork sets no update API, so its builds offer no updates; see [installation](installation.md#update). The GitHub release list that the updater reads is the original Kobalt's, so do not point a build of this fork at a service that answers `github`.
+
 On builds configured with the update API, open Settings → About → Manage updates... and choose an update channel. Tap Check for updates now to search now. Automatic checks are off by default. When enabled, Kobalt checks once per day when a book opens while Wi-Fi is already connected. An automatic check never turns on Wi-Fi; it is skipped when Wi-Fi is off. Check for updates now connects through Kobo's Wi-Fi prompt when needed. When a new version is available, choose **Update Now** to install it or **Not Now** to keep reading.
 
 Release candidates and final builds default to Stable. Other builds default to Beta. Selecting a channel saves your choice, even if you select the default. Stable appears from v1.0-RC.1 and checks final releases only. To receive later release candidates, select Beta. Beta offers final releases and prereleases. Nightly checks the selected Qt5 or Qt6 upload at the channel endpoint. When the endpoint selects GitHub, Nightly follows Beta. Each channel checks its configured source first. When the source is None, the reader shows “You have the latest version” and skips the release lookup.
@@ -20,7 +22,7 @@ The user confirms the version and restart. Update Now and Retry check Wi-Fi agai
 
 After you confirm an update, Kobalt closes the reader and saves the profile. Before downloading, it checks that onboard storage is mounted and writable. It removes temporary files from an interrupted update before checking free space. It writes, syncs, renames, reads and removes a temporary file. It checks free space for the archive and profile backup, then checks again with the expanded size from the manifest. It keeps 4 MiB free for filesystem overhead and startup.
 
-Kobalt backs up the profile, checks storage again and moves the old release to `releases/rollback/`. It publishes the staged release at `releases/current/` and checks the installation and storage again before asking Nickel to restart. OTA only replaces the SD package. A website install can also replace the internal bootstrap.
+Kobalt backs up the profile, checks storage again and moves the old release to `releases/rollback/`. It publishes the staged release at `releases/current/` and checks the installation and storage again before asking Nickel to restart. OTA only replaces the SD package. A package copied over USB can also replace the internal bootstrap.
 
 If a check fails before installation, Kobalt leaves the active release in place. If installation may have changed the active release, Kobalt keeps the reader closed and cancels the automatic restart. Back up your books and check storage before restarting. The checks cannot detect every filesystem fault or guarantee that storage will mount on the next boot. Kobalt does not unmount or repair the filesystem.
 
