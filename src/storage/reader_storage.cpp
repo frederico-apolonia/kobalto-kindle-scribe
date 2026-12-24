@@ -198,6 +198,17 @@ bool writeJson(const QString &path, const QJsonObject &object)
     return writeFileAtomically(path, QJsonDocument(object).toJson(), "json-write");
 }
 
+bool syncDirectory(const QString &path)
+{
+    mainthread::BlockingOperation blockingOperation("directory-sync");
+    const int descriptor = ::open(QFile::encodeName(path).constData(), O_RDONLY);
+    if (descriptor < 0)
+        return false;
+    const bool synced = ::fsync(descriptor) == 0;
+    ::close(descriptor);
+    return synced;
+}
+
 void postJson(RecordWriter &writer, const QString &path, const QJsonObject &object)
 {
     writer.post([path, object] { return writeJson(path, object); }, {});
@@ -708,16 +719,6 @@ Damage jsonDamage(const QString &path, bool schemaRequired, int newestSchema = 1
         return Damage::None;
     return version > newestSchema && version == std::floor(version) ? Damage::Incompatible
                                                                     : Damage::Corrupt;
-}
-
-bool syncDirectory(const QString &path)
-{
-    const int descriptor = ::open(QFile::encodeName(path).constData(), O_RDONLY);
-    if (descriptor < 0)
-        return false;
-    const bool synced = ::fsync(descriptor) == 0;
-    ::close(descriptor);
-    return synced;
 }
 
 bool present(const QString &path)

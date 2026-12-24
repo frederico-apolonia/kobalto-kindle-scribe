@@ -1057,18 +1057,39 @@ void ReaderCoordinator::rememberLastBook()
 {
     if (run.identity.isEmpty() || run.filePath.isEmpty())
         return;
-    if (!lastBook)
-        lastBook = std::make_unique<storage::RecordWriter>();
     // A module may be gone at the next boot. Never preload its book as a local ZIP.
     const auto record = !run.nativePublication || !run.nativePublication->isLocalEpub()
             ? QJsonObject()
             : qt::object({ { "book", run.identity }, { "path", run.filePath } });
-    lastBook->post(
+    // This record has no "preloading" flag, so showing a book ends a skip.
+    lastBook.post(
             [path = lastBookPath(), record] {
                 QDir().mkpath(QFileInfo(path).absolutePath());
                 return storage::readJson(path) == record || storage::writeJson(path, record);
             },
             {});
+}
+
+void ReaderCoordinator::finishPreload(const QString &identity)
+{
+    lastBook.tryPost([path = lastBookPath(), identity] {
+        auto record = storage::readJson(path);
+        // A book shown meanwhile has replaced the record.
+        if (record.value("book").toString() != identity || !record.contains("preloading"))
+            return true;
+        record.remove("preloading");
+        return storage::writeJson(path, record);
+    });
+}
+
+void ReaderCoordinator::finishPreloadAfterDrain(const QString &identity)
+{
+    // The engine job of a cancelled preload can still be running, and can
+    // still take Nickel down.
+    ReaderSession::drain([guard = QPointer<ReaderCoordinator>(this), identity] {
+        if (guard)
+            guard->finishPreload(identity);
+    });
 }
 
 std::unique_ptr<ReaderSession> ReaderCoordinator::takePreparedSession()
@@ -1101,52 +1122,94 @@ void ReaderCoordinator::prepareReaderControls()
                             &preferences, preparedPage->prepare());
 }
 
+namespace {
+// What the writer thread read for a preload.
+struct LastBook
+{
+    // Set when this read flagged the record, so the preload must be finished.
+    QString identity;
+    QString path;
+    QJsonObject saved, preferences;
+    // Null when the book cannot be preloaded.
+    std::shared_ptr<native::PublicationEndpoint> source;
+};
+
+// Flags the record as "preloading" before anything opens the book, and reads
+// nothing of a book whose record still has that flag.
+LastBook readLastBook(const storage::Paths &paths, const QString &recordPath)
+{
+    auto record = storage::readJson(recordPath);
+    const auto identity = record.value("book").toString();
+    const auto path = record.value("path").toString();
+    // A plain EPUB that is still on the device. Protected books
+    // open in Nickel's reader and are never preloaded.
+    if (identity.isEmpty() || !QFileInfo(path).isFile())
+        return {};
+    if (record.contains("preloading")) {
+        diagnostic("book-preload-skipped", {}, DiagnosticSeverity::Warning);
+        return {};
+    }
+    // Nickel can die and reboot the device right after this: the flag must
+    // be on storage first.
+    record["preloading"] = true;
+    if (!storage::writeJson(recordPath, record))
+        return {};
+    LastBook result;
+    result.identity = identity;
+    result.path = path;
+    if (!storage::syncDirectory(QFileInfo(recordPath).absolutePath()))
+        return result;
+    // Downloaded EPUBs can have extensionless paths. Only local EPUB
+    // openings write this record. Never consult a native provider here.
+    const BookRequest request{ path, identity, QStringLiteral("application/epub+zip") };
+    const auto *provider = BookProviders::builtIn().resolve(request);
+    if (!provider)
+        return result;
+    const std::shared_ptr<native::PublicationEndpoint> source =
+            provider->open(request, nullptr, nullptr);
+    if (!source)
+        return result;
+    const auto stored = storage::readBookState(paths, identity, paths.bookState(identity));
+    if (stored.status != storage::ReadStatus::Ok && stored.status != storage::ReadStatus::Missing)
+        return result;
+    result.saved = stored.object;
+    result.preferences = storage::readPreferences(paths.preferences()).object;
+    result.source = source;
+    return result;
+}
+} // namespace
+
 void ReaderCoordinator::preloadLastBook()
 {
     if (library || updating || !bindings_.enabled() || busy || run.reader || run.session
-        || preload.session || lifecycle->blocked() || lifecycle->draining
+        || preload.session || preload.reading || lifecycle->blocked() || lifecycle->draining
         || NativeLifecycle::suspended() || !environment_.assetsAvailable())
         return;
-    if (!lastBook)
-        lastBook = std::make_unique<storage::RecordWriter>();
     QPointer<ReaderCoordinator> guard(this);
     const auto paths = environment_.paths;
     // The record, the book's saved state and the preferences are read on the
     // writer thread. The archive check reads the book's ZIP directory.
-    const bool queued = lastBook->tryPost([guard, paths, requestId = ++preloadRequest,
-                                           recordPath = lastBookPath()] {
-        const auto record = storage::readJson(recordPath);
-        const auto identity = record.value("book").toString();
-        const auto path = record.value("path").toString();
-        // A plain EPUB that is still on the device. Protected books
-        // open in Nickel's reader and are never preloaded.
-        if (identity.isEmpty() || !QFileInfo(path).isFile())
-            return true;
-        // Downloaded EPUBs can have extensionless paths. Only local EPUB
-        // openings write this record. Never consult a native provider here.
-        const BookRequest request{ path, identity, QStringLiteral("application/epub+zip") };
-        const auto *provider = BookProviders::builtIn().resolve(request);
-        if (!provider)
-            return true;
-        const std::shared_ptr<native::PublicationEndpoint> source =
-                provider->open(request, nullptr, nullptr);
-        if (!source)
-            return true;
-        const auto stored = storage::readBookState(paths, identity, paths.bookState(identity));
-        if (stored.status != storage::ReadStatus::Ok
-            && stored.status != storage::ReadStatus::Missing)
-            return true;
-        const auto preferences = storage::readPreferences(paths.preferences()).object;
+    preload.reading = lastBook.tryPost([guard, paths, requestId = ++preloadRequest,
+                                        recordPath = lastBookPath()] {
+        const auto book = readLastBook(paths, recordPath);
         kobalt::qt::invoke(
                 qApp,
-                [guard, requestId, identity, path, saved = stored.object, preferences, source] {
-                    if (guard && guard->preloadRequest == requestId)
-                        guard->startPreload(identity, path, saved, preferences, *source);
+                [guard, requestId, book] {
+                    if (!guard)
+                        return;
+                    guard->preload.reading = false;
+                    if (book.source && guard->preloadRequest == requestId)
+                        guard->startPreload(book.identity, book.path, book.saved, book.preferences,
+                                            *book.source);
+                    // USB may be exporting the storage by now. The flag then
+                    // stays until a book is shown again.
+                    else if (!book.identity.isEmpty() && !guard->lifecycle->storageBlocked())
+                        guard->finishPreload(book.identity);
                 },
                 Qt::QueuedConnection);
         return true;
     });
-    if (!queued)
+    if (!preload.reading)
         diagnostic("reader-preload-worker-unavailable", {}, DiagnosticSeverity::Warning);
 }
 
@@ -1161,8 +1224,10 @@ void ReaderCoordinator::startPreload(const QString &identity, const QString &pat
 {
     if (library || updating || !bindings_.enabled() || busy || run.reader || run.session
         || preload.session || lifecycle->blocked() || lifecycle->draining
-        || NativeLifecycle::suspended())
+        || NativeLifecycle::suspended() || !environment_.interface()) {
+        finishPreload(identity);
         return;
+    }
     if (saved.value("book").toString() != identity)
         saved = {};
     // As load() prepares an opening. The tap opens the kept book again with
@@ -1173,8 +1238,6 @@ void ReaderCoordinator::startPreload(const QString &identity, const QString &pat
     saved["dark_mode"] = preferences.value("dark_mode").toBool(false);
     saved["bold_reading"] = preferences.value("bold_reading").toString("off");
     saved["avoid_wasteful_styling"] = preferences.value("avoid_wasteful_styling").toBool(true);
-    if (!environment_.interface())
-        return;
     const auto screen = QGuiApplication::primaryScreen()->size();
     const auto size = environment_.interface()->readingViewport(screen, preferences);
     // Kobalt's memory share counts from before the prepared book.
@@ -1182,6 +1245,7 @@ void ReaderCoordinator::startPreload(const QString &identity, const QString &pat
     preload.session = takePreparedSession();
     preload.lease = std::make_shared<SourceLease>();
     preload.started.start();
+    preload.identity = identity;
     diagnostic("book-preload-start");
     QPointer<ReaderCoordinator> guard(this);
     auto *session = preload.session.get();
@@ -1222,6 +1286,8 @@ void ReaderCoordinator::startPreload(const QString &identity, const QString &pat
                       self.preload.lease->cancel();
                       self.preload.session.reset();
                       self.preload.lease.reset();
+                      // The retained book's layout cache is still to be saved.
+                      self.finishPreloadAfterDrain(identity);
                       if (!kept)
                           return;
                       self.run.session = std::move(kept);
@@ -1241,6 +1307,7 @@ void ReaderCoordinator::cancelPreload()
     preload.session.reset();
     preload.lease.reset();
     diagnostic("book-preload-cancelled");
+    finishPreloadAfterDrain(preload.identity);
 }
 
 ReaderCoordinator::~ReaderCoordinator()

@@ -317,8 +317,21 @@ if(KOBALT_BUILD_TESTS)
     add_test(NAME pewter.settings-screen COMMAND kobalt-settings-screen-tests)
     set_tests_properties(pewter.settings-screen PROPERTIES LABELS "pewter;kobo;qt${KOBALT_QT_MAJOR}"
         ENVIRONMENT "${test_environment}" TIMEOUT 60)
+    add_executable(kobalt-preload-tests ${kobo_preload_test_sources})
+    set_target_properties(kobalt-preload-tests PROPERTIES AUTOMOC OFF ENABLE_EXPORTS ON)
+    target_include_directories(kobalt-preload-tests PRIVATE "${KOBALT_ROOT}" "${source}"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(kobalt-preload-tests PRIVATE ${kobo_definitions}
+        ${kobo_preload_test_definitions} KOBALT_VERSION="${KOBALT_VERSION}")
+    target_compile_options(kobalt-preload-tests PRIVATE ${kobo_warning_options})
+    target_link_libraries(kobalt-preload-tests PRIVATE pewter kobalt-test-code ${kobalt_libraries})
+    add_test(NAME pewter.preload COMMAND kobalt-preload-tests "${KOBALT_ROOT}/tests/fixtures"
+        "${KOBALT_ASSETS}")
+    set_tests_properties(pewter.preload PROPERTIES LABELS "pewter;kobo;qt${KOBALT_QT_MAJOR}"
+        ENVIRONMENT "${test_environment};QT_QPA_FONTDIR=${KOBALT_ASSETS}/fonts" TIMEOUT 180)
     set(tests kobalt-pewter-tests kobalt-tile-cover-tests kobalt-event-history-tests
-        kobalt-radios-tests kobalt-library-tab-tests kobalt-nickel-page-tests kobalt-settings-screen-tests)
+        kobalt-radios-tests kobalt-library-tab-tests kobalt-nickel-page-tests kobalt-settings-screen-tests
+        kobalt-preload-tests)
     if(KOBALT_QT_MAJOR EQUAL 6)
         add_executable(kobalt-display-format-tests "${KOBALT_ROOT}/tests/pewter/display_format.cpp")
         set_target_properties(kobalt-display-format-tests PROPERTIES AUTOMOC OFF)
